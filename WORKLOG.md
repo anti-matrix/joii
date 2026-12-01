@@ -4,6 +4,44 @@ A running log of every work session, newest first. Updated at the end of each se
 
 ---
 
+## 2026-12-01 (session 3): Local-first spec, milestone 2 (the hub)
+
+**Done**
+- Updated `docs/phone-spec.md` (local, gitignored) to v0.2, local-first. The hub serves the face app and `/ws` on one port. A Brave flag (with mkcert as fallback) provides the secure context, and a DHCP reservation keeps the PC's address fixed. The face app is served by the PC, not hosted. Milestone 1 is marked done and milestone 2 is now "Hub". A new milestone 10, "Remote access", holds the tunnel and hosting, and the decisions table moved to match. The protocol section now records the milestone 1 message details.
+- Built the hub (`python -m joii` from `brain/`):
+  - Static files at `/`, plus `/hub.json`, plus the WebSocket at `/ws`, all on port 8765.
+  - Envelope validation and a capability registry, with several clients at once.
+  - Capability-filtered commands and keepalive pings.
+  - A daily JSONL event log in `logs/`.
+  - An interactive console.
+- Face app: when `/hub.json` exists, the brain address defaults to the same-origin hub; settings stay as an override. The settings dialog copy changed to match. Nothing else in the face app changed.
+- 79 pytest tests: validation, registry, console parsing, plus end-to-end hub tests (static files and MIME types, path traversal, multiple clients, rejection, cap filtering, event log, dead-peer detection).
+- Live check in desktop Chrome with two tabs: no settings needed, console commands reached both, touches printed in the console, disconnects noticed, `quit` clean. A plain static server still gives standalone mode.
+- README: how to run the hub, and a Network setup section (Brave flag, DHCP reservation, Windows firewall).
+
+**Commits**
+- `efbdd85` Milestone 2: body hub serving the face app and /ws on one port
+- The commit that adds this entry: "Update WORKLOG for session 3".
+
+**Decisions**
+- **`websockets` alone, no aiohttp.** Its `process_request` hook answers plain HTTP GETs with any status, headers and body, which is all static files need. No new runtime dependency; the minimum is raised to `websockets>=14` for that API. `pytest` is declared as a `[dev]` extra only.
+- **`/hub.json` for discovery.** The face app can't tell from inside the page whether the hub served it, so the hub serves a tiny `/hub.json` (`{"hub": "joii", "ws": "/ws", "v": 1}`). If it's missing (a plain static server, or hosting later), the face stays standalone.
+- **Keepalive 3 s / 3 s plus `close_timeout` 1 s.** websockets waits `close_timeout` (10 s by default) for a dead peer's close frame after a ping times out. A test caught it, so it's lowered: worst-case detection is about 7 s.
+- **One component per WebSocket connection.** A repeated `hello` on the same connection replaces its caps. Components that haven't sent `hello` get no commands.
+- **Bodies may not send `command`s.** Such messages are rejected and logged, and the connection stays up.
+- **Console `send <name> [json]`** for any command, including the reserved `move`/`arm`. With no known capability, it goes to every component that sent `hello`.
+- **The console prints events, not streams.** Streams (50 Hz motion, coming in milestone 3) are logged but only printed with `--show-streams`.
+- **Explicit MIME types.** Windows' `mimetypes` can map `.js` to `text/plain`, which breaks ES modules. `Cache-Control: no-cache` makes face edits show up on reload.
+- **Tiny built-in `.env` reader** instead of python-dotenv: no dependency. Precedence is CLI > environment > `.env` > defaults.
+- **Event log** records `connect`, `disconnect`, `in`, `out` (with recipient connection ids) and `rejected` (with the reason and the raw frame, truncated to 2000 characters).
+
+**Open issues / next**
+- Not yet tried on the phone: firewall prompt, Brave flag, wake lock, Battery API, vibration, install, real multi-touch over the LAN.
+- Ctrl+C was not exercised in a real Windows terminal (`quit` was). Typing while events print redraws the prompt but can visually split a half-typed line.
+- Next: milestone 3 (SensorServer bridge, first reflexes).
+
+---
+
 ## 2026-12-01 (session 2): Work log, GPL-3.0 license, GitHub repo
 
 **Done**
