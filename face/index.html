@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>joii</title>
+  <meta name="application-name" content="joii">
+  <meta name="apple-mobile-web-app-title" content="joii">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0c0e13">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <canvas id="face" aria-label="joii's face"></canvas>
+
+  <button id="corner" type="button" aria-label="Open dev panel"><span></span></button>
+
+  <aside id="dev" hidden>
+    <header>
+      <strong>joii · dev</strong>
+      <button id="dev-close" type="button" aria-label="Close dev panel">×</button>
+    </header>
+    <p id="dev-status"></p>
+
+    <h3>Emotion blend</h3>
+    <div id="dev-emotions"></div>
+    <div class="row">
+      <label>transition <input id="dev-transition" type="number" min="0" max="10000" step="50" value="400"> ms</label>
+      <button id="dev-reset" type="button">reset</button>
+    </div>
+
+    <h3>Look</h3>
+    <label class="slider"><span>x</span><input id="dev-look-x" type="range" min="-1" max="1" step="0.01" value="0"></label>
+    <label class="slider"><span>y</span><input id="dev-look-y" type="range" min="-1" max="1" step="0.01" value="0"></label>
+    <div class="row"><button id="dev-look-center" type="button">center</button></div>
+
+    <h3>Actions</h3>
+    <div class="row">
+      <button id="dev-blink" type="button">blink</button>
+      <button id="dev-sleep" type="button">sleep</button>
+      <button id="dev-wake" type="button">wake</button>
+      <button id="dev-vibrate" type="button">vibrate</button>
+    </div>
+    <div class="row">
+      <input id="dev-say-text" type="text" value="Hi! I'm joii. It's really nice to meet you.">
+      <button id="dev-say" type="button">say</button>
+    </div>
+    <div class="row"><button id="dev-settings" type="button">brain settings…</button></div>
+
+    <h3>Messages <small>(newest first)</small></h3>
+    <pre id="dev-log"></pre>
+  </aside>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2>Brain address</h2>
+      <p>The joii brain's WebSocket address, for example <code>wss://something.trycloudflare.com</code>. Leave it empty to run the face without a brain.</p>
+      <input id="brain-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="wss://…">
+      <p id="settings-note" role="alert"></p>
+      <div class="row end">
+        <button value="cancel" type="submit" formnovalidate>Cancel</button>
+        <button id="settings-save" value="save" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
