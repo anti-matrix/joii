@@ -2,6 +2,9 @@
 docs/
 CLAUDE.md
 
+# Event logs (one JSONL file per day)
+logs/
+
 # Secrets
 .env
 .env.*

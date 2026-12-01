@@ -146,9 +146,32 @@ phone.keepScreenOn();
 const settings = document.getElementById('settings');
 const urlInput = document.getElementById('brain-url');
 const settingsNote = document.getElementById('settings-note');
+const settingsDefault = document.getElementById('settings-default');
+
+// When the page is served by the joii hub, /hub.json exists and the brain is on
+// the same origin, so no settings are needed. Elsewhere (a plain static server,
+// hosting later) there is no default and the face runs standalone.
+let defaultUrl = '';
+async function findHub() {
+  try {
+    const res = await fetch('hub.json', { cache: 'no-store' });
+    if (!res.ok) return '';
+    const info = await res.json();
+    if (info.hub !== 'joii') return '';
+    const url = new URL(info.ws || '/ws', location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return url.href;
+  } catch {
+    return '';
+  }
+}
 
 function openSettings() {
   urlInput.value = localStorage.getItem(STORAGE_KEY) || '';
+  urlInput.placeholder = defaultUrl || 'wss://…';
+  settingsDefault.textContent = defaultUrl
+    ? `Leave it empty to use this hub: ${defaultUrl}`
+    : 'Leave it empty to run the face without a brain.';
   settingsNote.textContent = '';
   settings.showModal();
 }
@@ -170,7 +193,7 @@ document.getElementById('settings-save').addEventListener('click', (e) => {
   }
   if (url) localStorage.setItem(STORAGE_KEY, url);
   else localStorage.removeItem(STORAGE_KEY);
-  link.setUrl(url);
+  link.setUrl(url || defaultUrl);
 });
 
 function getStatusText() {
@@ -189,4 +212,5 @@ corner.addEventListener('click', () => dev.toggle());
 // ---- start ----------------------------------------------------------------------------
 
 corner.dataset.status = 'off';
-link.setUrl(localStorage.getItem(STORAGE_KEY) || '');
+defaultUrl = await findHub();
+link.setUrl(localStorage.getItem(STORAGE_KEY) || defaultUrl);
