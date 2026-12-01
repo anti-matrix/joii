@@ -21,3 +21,7 @@ Then open http://localhost:8000 on the PC. To look at it on a phone on the same 
 Over plain `http://` on the LAN, the browser disables HTTPS-only features (screen wake lock, home-screen install, possibly vibration and battery). Everything else works. The full experience needs HTTPS, which the Vercel deployment will provide.
 
 Dev panel: tap the faint dot in the top-right corner, or tap with three fingers.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
