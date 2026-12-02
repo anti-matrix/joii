@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import pytest
+from websockets.asyncio.server import serve as ws_serve
 
 from joii.body import phone
 from joii.body.phone import (
@@ -178,8 +179,8 @@ def test_probes_closed_ports():
 
     d, s, t = run(both())
     assert (d.ok, d.state) == (False, "closed") and "open DroidCam" in d.hint
-    assert (s.ok, s.state) == (False, "closed") and "press Start" in s.hint
-    assert "all interfaces" not in s.hint and "all interfaces" in t.hint
+    assert (s.ok, s.state) == (False, "closed") and "press Start" in s.hint and "Stop and Start" in s.hint
+    assert "0.0.0.0" not in s.hint and "Listen on 0.0.0.0" in t.hint
     assert d.host_answered and s.host_answered
 
 
@@ -195,18 +196,29 @@ def test_probes_open_ports():
             await asyncio.sleep(5)
             writer.close()
 
+        async def sensorserver(ws):
+            # Like SensorServer: accept the handshake, then close 4002 for an unknown path.
+            await ws.close(4002, "unsupported request")
+
         http_srv = await asyncio.start_server(http, "127.0.0.1", 0)
         silent_srv = await asyncio.start_server(silent, "127.0.0.1", 0)
+        ws_srv = await ws_serve(sensorserver, "127.0.0.1", 0)
         try:
             hp = http_srv.sockets[0].getsockname()[1]
             sp = silent_srv.sockets[0].getsockname()[1]
+            wp = ws_srv.sockets[0].getsockname()[1]
             assert (await probe_droidcam("127.0.0.1", hp)).ok
-            assert (await probe_sensorserver("127.0.0.1", sp)).ok
+            assert (await probe_sensorserver("127.0.0.1", wp)).ok
+            not_ss = await probe_sensorserver("127.0.0.1", sp, timeout=0.5)
+            assert (not_ss.ok, not_ss.state) == (False, "not sensorserver") and not_ss.host_answered
+            not_ss = await probe_sensorserver("127.0.0.1", hp, timeout=0.5)  # an HTTP server isn't it either
+            assert not_ss.state == "not sensorserver"
             wrong = await probe_droidcam("127.0.0.1", sp, timeout=0.3)
             assert (wrong.ok, wrong.state) == (False, "not http")
         finally:
             http_srv.close()
             silent_srv.close()
+            ws_srv.close()
 
     run(scenario())
 

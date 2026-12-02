@@ -138,7 +138,7 @@ def test_websocket_roundtrip(tmp_path):
 
 def test_dead_connection_detected_by_ping():
     async def scenario():
-        hub = Hub(FACE_DIR, ping_interval=0.2, ping_timeout=0.2, close_timeout=0.2)
+        hub = Hub(FACE_DIR, heartbeat=0.4)
         await hub.start("127.0.0.1", 0)
         try:
             # A raw TCP client that completes the handshake but never answers pings.

@@ -5,6 +5,7 @@ import { BrainLink } from './link.js';
 import { attachGestures } from './gestures.js';
 import * as phone from './phone.js';
 import { createDevPanel } from './devpanel.js';
+import { createCameraPreview } from './camera.js';
 
 const STORAGE_KEY = 'joii.brainUrl';
 const DEFAULT_TRANSITION = 400;
@@ -92,7 +93,9 @@ const corner = document.getElementById('corner');
 
 const link = new BrainLink({
   getCaps: async () => {
-    const caps = ['face', 'touch', 'vibrate'];
+    const caps = ['face', 'touch'];
+    // Only the body's own motor and battery count: a face on the PC announces neither.
+    if (phone.onPhone() && 'vibrate' in navigator) caps.push('vibrate');
     if (await phone.getBattery()) caps.push('battery');
     return caps;
   },
@@ -209,6 +212,7 @@ function getStatusText() {
 }
 
 const dev = createDevPanel({ runLocal, getStatusText, openSettings });
+createCameraPreview();
 corner.addEventListener('click', () => dev.toggle());
 
 // ---- start ----------------------------------------------------------------------------

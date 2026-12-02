@@ -7,11 +7,8 @@ import asyncio
 import logging
 import sys
 
-from .body.eventlog import EventLog
-from .body.hub import Hub, wait_forever
-from .body.phone import check_phone, format_status
+from .app import Brain
 from .config import hub_settings
-from .console import Console
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -29,37 +26,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 async def run(args: argparse.Namespace) -> None:
     settings = hub_settings(args.host, args.port, args.face_dir, args.log_dir, args.phone_host)
-    event_log = EventLog(settings.log_dir)
-    hub = Hub(settings.face_dir, event_log)
-
-    async def phone_report() -> str:
-        return format_status(await check_phone(settings.phone_host), hub.port)
-
-    console = Console(
-        hub,
-        phone_check=phone_report,
-        show_streams=args.show_streams,
-        interactive=False if args.no_console else None,
-        history_file=settings.log_dir / "console_history.txt",
-    )
-    hub.on_event = console.on_event
-    await hub.start(settings.host, settings.port)
-
-    print()
-    print(f"  joii face:  http://localhost:{hub.port}")
-    print()
-    print(f"hub listening on {settings.host}:{hub.port} (websocket /ws), event log in {settings.log_dir}")
-    print(await phone_report())
-    print("Console disabled; Ctrl+C to stop." if args.no_console
-          else "Type help for commands, phone to re-check the phone, quit or Ctrl+C to stop.")
-    try:
-        if not args.no_console:
-            await console.run()
-        else:
-            await wait_forever()
-    finally:
-        await hub.stop()
-        event_log.close()
+    await Brain(settings, show_streams=args.show_streams, no_console=args.no_console).run()
 
 
 def main(argv: list[str] | None = None) -> int:

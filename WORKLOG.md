@@ -4,6 +4,37 @@ A running log of every work session, newest first. Updated at the end of each se
 
 ---
 
+## 2026-12-01 (session 5): Spec v0.4, phone fixes, camera preview, milestone 3 (sensors + reflexes)
+
+**Done**
+- Spec v0.4 (local): new milestone table, genesis dream and storage notes, the vibrate rule, the `heading` stream, the event bus, the reflexes, the camera, and session 4's approved decisions.
+- Face app: `vibrate` is announced only on the phone. New camera preview in the dev panel: off by default, resolution and fps, a "camera offline" state that recovers by itself, and an overlay canvas for milestone 4's detection boxes.
+- SensorServer: researched the source. It binds one address when Start is pressed and never re-binds, so the fix for a "closed" port is Stop then Start (or "Listen on 0.0.0.0" over the tether). The probe is now a real WebSocket handshake (SensorServer answers close code 4002). The status says when the tether fallback was used because PHONE_HOST wasn't set.
+- Hub moved to aiohttp (approved) to stream `/camera.mjpg`; `/camera.json` gives the status. Camera proxy (`body/camera.py`) reads DroidCam's real format (`boundary=--dcmjpeg`, Content-Length per part) only while someone watches.
+- Milestone 3:
+  - `bus.py`: typed async pub/sub.
+  - `body/sensors.py`: SensorServer bridge, verified live (motion 50 Hz, light and heading 2 Hz, proximity present).
+  - `reflex.py`: picked_up, shaken, freefall, put_down, dark/bright, orientation; cooldowns, face reactions, and a raw motion window of about 2 s before to 1 s after each event in the JSONL log.
+  - Console: `sensors`, `calibrate`, `reflexes on|off`, `camera`.
+- 176 tests pass.
+
+**Commits**
+- The commit that adds this entry ("Milestone 3: sensor bridge, event bus, reflexes, camera preview").
+
+**Decisions**
+- aiohttp for the hub (approved): `websockets` can't stream an endless response.
+- Shake = spread of the acceleration vector across all three axes, sustained 0.3 s, without free-fall samples. |a| alone is dominated by gravity.
+- A pickup needs 2 consecutive samples above the threshold and |a| above the free-fall level. Put-down = still for a full 1 s window plus 0.5 s.
+- High-rate streams aren't in the JSONL log. Each reflex event logs a small raw window instead (the user agreed).
+- Heading is computed from the accelerometer and magnetic field (Android's getRotationMatrix math), matching the phone's own reading within 1°. `ts` is the PC's receive time (SensorServer's timestamps are nanoseconds since the phone booted).
+
+**Open issues / next**
+- The phone stopped answering on 192.168.0.4 near the end of the session, so the reflexes, calibration and live camera frames haven't been tested on the real phone.
+- README not yet updated for the camera, the new console commands or aiohttp.
+- Next: physical tests, then milestone 4.
+
+---
+
 ## 2026-12-01 (session 4): Real setup: phone as sensor feed, face on the PC
 
 **Done**

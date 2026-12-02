@@ -5,7 +5,8 @@ description = "The PC brain of joii, a companion robot"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 dependencies = [
-    "websockets>=14",  # the new asyncio server API (process_request, http11.Response)
+    "aiohttp>=3.10",  # hub: static files, WebSocket and the streaming camera response
+    "websockets>=14",  # WebSocket client for SensorServer (and the phone probe)
     "prompt_toolkit>=3.0.43",  # console: events print above the input line, history, completion
 ]
 

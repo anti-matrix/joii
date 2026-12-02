@@ -2,8 +2,9 @@
 docs/
 CLAUDE.md
 
-# Event logs (one JSONL file per day)
+# Event logs (one JSONL file per day) and local state (motion calibration)
 logs/
+data/
 
 # Secrets
 .env

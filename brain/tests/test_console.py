@@ -94,3 +94,16 @@ def test_unknown_command():
 def test_phone_and_clients_take_no_arguments():
     with pytest.raises(ParseError, match="no arguments"):
         parse_command("phone now")
+
+
+def test_milestone3_console_commands():
+    assert parse_command("sensors") == Local("sensors")
+    assert parse_command("camera") == Local("camera")
+    assert parse_command("calibrate") == Local("calibrate", 3.0)
+    assert parse_command("calibrate 5") == Local("calibrate", 5.0)
+    assert parse_command("reflexes on") == Local("reflexes", True)
+    assert parse_command("Reflexes OFF") == Local("reflexes", False)
+    for bad in ("reflexes", "reflexes maybe", "calibrate 0", "calibrate 60", "calibrate x", "calibrate 1 2",
+                "sensors now"):
+        with pytest.raises(ParseError):
+            parse_command(bad)

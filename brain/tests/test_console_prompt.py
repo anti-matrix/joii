@@ -16,9 +16,10 @@ def complete(text):
 
 def test_complete_command_names():
     assert complete("") == ["face", "blink", "look", "say", "vibrate", "sleep", "wake", "send",
-                            "clients", "phone", "help", "quit"]
-    assert complete("s") == ["say", "sleep", "send"]
+                            "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "help", "quit"]
+    assert complete("s") == ["say", "sleep", "send", "sensors"]
     assert complete("PH") == ["phone"]
+    assert complete("reflexes ") == ["on", "off"]
 
 
 def test_complete_emotions_after_face():
@@ -45,14 +46,36 @@ class FakeHub:
             return []
 
 
-def run_console(keys, phone_check=None, history_file=None):
-    """Type keys into the prompt_toolkit console; return what it printed and whether it stopped."""
+class FakeApp:
+    def __init__(self):
+        self.calls = []
+
+    async def phone(self):
+        self.calls.append("phone")
+        return "Phone\n  phone: 10.0.0.1"
+
+    def sensors(self):
+        return "sensors: |a| 9.81 m/s2"
+
+    async def calibrate(self, seconds):
+        self.calls.append(("calibrate", seconds))
+        return f"calibrated over {seconds} s"
+
+    def set_reflexes(self, on):
+        self.calls.append(("reflexes", on))
+        return f"reflex reactions {'on' if on else 'off'}"
+
+    def camera_status(self):
+        return "camera: off"
+
+
+def run_console(keys, app=None, history_file=None):
+    """Type keys into the prompt_toolkit console; return what it printed (it must stop by itself)."""
     out = []
 
     async def scenario():
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-            console = Console(FakeHub(), phone_check=phone_check, write=out.append,
-                              interactive=True, history_file=history_file)
+            console = Console(FakeHub(), app=app, write=out.append, interactive=True, history_file=history_file)
             task = asyncio.create_task(console.run())
             await asyncio.sleep(0.2)
             pipe.send_text(keys)
@@ -74,11 +97,17 @@ def test_ctrl_d_stops_console():
     run_console("\x04")
 
 
-def test_phone_command_runs_check():
-    async def check():
-        return "Phone (USB tether)\n  phone: 10.0.0.1"
-    out = run_console("phone\rquit\r", phone_check=check)
+def test_app_commands_reach_the_app():
+    app = FakeApp()
+    out = run_console("phone\rsensors\rcalibrate 5\rreflexes off\rcamera\rquit\r", app=app)
     assert "checking the phone..." in out and "phone: 10.0.0.1" in out
+    assert "|a| 9.81" in out and "calibrated over 5.0 s" in out
+    assert "reflex reactions off" in out and "camera: off" in out
+    assert app.calls == ["phone", ("calibrate", 5.0), ("reflexes", False)]
+
+
+def test_app_commands_without_app():
+    assert "sensors: not available" in run_console("sensors\rquit\r")
 
 
 def test_history_is_saved(tmp_path):

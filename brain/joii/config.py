@@ -42,6 +42,7 @@ class HubSettings:
     face_dir: Path
     log_dir: Path
     phone_host: str | None  # None: discover the phone on the USB tether
+    data_dir: Path = REPO_ROOT / "data"  # local state such as the motion calibration (gitignored)
 
 
 def hub_settings(host: str | None = None, port: int | None = None, face_dir: str | None = None,
@@ -65,4 +66,5 @@ def hub_settings(host: str | None = None, port: int | None = None, face_dir: str
         face_dir=Path(pick(face_dir, "JOII_FACE_DIR", REPO_ROOT / "face")),
         log_dir=Path(pick(log_dir, "JOII_LOG_DIR", REPO_ROOT / "logs")),
         phone_host=(str(pick(phone_host, "PHONE_HOST", "")).strip() or None),
+        data_dir=Path(pick(None, "JOII_DATA_DIR", REPO_ROOT / "data")),
     )

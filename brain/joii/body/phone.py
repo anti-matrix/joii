@@ -34,6 +34,9 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
+from websockets.asyncio.client import connect as ws_connect
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidURI
+
 DROIDCAM_PORT = 4747
 SENSORSERVER_PORT = 8080
 PROBE_TIMEOUT = 4.0  # seconds per probe (Windows retries a refused connect for about 2 s)
@@ -224,17 +227,30 @@ async def probe_droidcam(host: str, port: int = DROIDCAM_PORT, timeout: float = 
 
 async def probe_sensorserver(host: str, port: int = SENSORSERVER_PORT, timeout: float = PROBE_TIMEOUT,
                              over_tether: bool = False) -> Probe:
+    """A real WebSocket handshake on a path SensorServer doesn't serve: it answers with close
+    code 4002 ("unsupported request"), which proves the server is SensorServer without
+    starting any sensor. A bare TCP connect can't tell it from anything else on the port."""
     conn = await _connect(host, port, timeout)
     if isinstance(conn, str):
         hint = None
         if conn == "closed":
-            hint = "open SensorServer and press Start (port 8080)"
+            hint = ("open SensorServer and press Start (port 8080); if it already shows this address, "
+                    "press Stop and Start again (it binds once, when started)")
             if over_tether:
-                hint += ("; over the tether, also enable its option to listen on all interfaces "
+                hint += ("; over the tether, also enable \"Listen on 0.0.0.0\" in its settings "
                          "(otherwise it only listens on Wi-Fi)")
         return Probe("SensorServer", port, False, conn, hint)
     await _close(conn[1])
-    return Probe("SensorServer", port, True, "ok")
+    try:
+        async with ws_connect(f"ws://{host}:{port}/joii-probe", open_timeout=timeout,
+                              close_timeout=1) as ws:
+            await asyncio.wait_for(ws.recv(), timeout)
+    except ConnectionClosed:
+        return Probe("SensorServer", port, True, "ok")  # 4002, as expected
+    except (OSError, TimeoutError, asyncio.TimeoutError, InvalidHandshake, InvalidURI):
+        pass
+    return Probe("SensorServer", port, False, "not sensorserver",
+                 "port 8080 is open but did not answer like SensorServer: restart SensorServer")
 
 
 async def probe_host(host: str, over_tether: bool = False) -> list[Probe]:
@@ -255,6 +271,9 @@ async def check_phone(phone_host: str | None = None) -> PhoneStatus:
     if tether.phone_host:
         if phone_host:
             notes.append(f"using the USB tether fallback at {tether.phone_host}")
+        else:
+            notes.append(f"PHONE_HOST is not set, so using the USB tether fallback at {tether.phone_host}; "
+                         f"for the home network, {SET_PHONE_HOST_HINT}")
         probes = await probe_host(tether.phone_host, over_tether=True)
         return PhoneStatus(tether, probes, notes, tether.pc_tether_ip)
 
@@ -294,7 +313,8 @@ def format_status(status: PhoneStatus, hub_port: int | None = None) -> str:
         where = f"http://{d.phone_host}:{p.port}" if p.name == "DroidCam" else f"port {p.port}"
         state = "reachable" if p.ok else {"closed": "not running (port closed)",
                                          "no answer": "no answer",
-                                         "not http": "unexpected answer"}.get(p.state, p.state)
+                                         "not http": "unexpected answer",
+                                         "not sensorserver": "unexpected answer"}.get(p.state, p.state)
         lines.append(f"  {p.name + ':':<13} {mark}{state}  {where}")
         if p.hint:
             lines.append(f"    -> {p.hint}")

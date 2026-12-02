@@ -17,7 +17,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Callable, Iterable
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion
@@ -47,7 +47,11 @@ Commands (sent to every connected component that announced the capability):
 
 Console:
   clients                     list connected components and their caps
-  phone                       find the phone on the USB tether again and probe DroidCam/SensorServer
+  phone                       find the phone again, probe DroidCam/SensorServer, show bridge and camera
+  sensors                     one-line live summary: motion, lux, heading, orientation
+  calibrate [seconds]         record the phone lying still as the stillness baseline (default 3 s)
+  reflexes on|off             turn reflex face reactions on or off (events are still printed)
+  camera                      camera stream status (connected, resolution, fps)
   help                        this text
   quit                        stop the hub (Ctrl+C works too)
 Up/down arrows: history. Tab: complete commands and emotions."""
@@ -59,7 +63,7 @@ COMMAND_CAPS = {
 }
 
 CONSOLE_COMMANDS = ("face", "blink", "look", "say", "vibrate", "sleep", "wake", "send",
-                    "clients", "phone", "help", "quit")
+                    "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "help", "quit")
 # Protocol command names offered after `send` (move and arm are reserved for the ESP32 body).
 SEND_NAMES = ("face", "blink", "look", "say", "vibrate", "sleep", "wake", "move", "arm")
 
@@ -78,8 +82,9 @@ class Send:
 
 @dataclass(frozen=True)
 class Local:
-    """A console-only action: help, clients, phone or quit."""
+    """A console-only action: help, clients, phone, sensors, calibrate, reflexes, camera or quit."""
     action: str
+    arg: Any = None  # calibrate: seconds; reflexes: True/False
 
 
 def _number(token: str, what: str) -> float:
@@ -147,9 +152,20 @@ def parse_command(line: str) -> Send | Local | None:
 
     if cmd in ("help", "?", "h"):
         return Local("help")
-    if cmd in ("clients", "phone"):
+    if cmd in ("clients", "phone", "sensors", "camera"):
         _no_args(cmd, args)
         return Local(cmd)
+    if cmd == "calibrate":
+        if len(args) > 1:
+            raise ParseError("usage: calibrate [seconds]")
+        seconds = _number(args[0], "seconds") if args else 3.0
+        if not 1 <= seconds <= 30:
+            raise ParseError("calibrate takes 1 to 30 seconds")
+        return Local("calibrate", seconds)
+    if cmd == "reflexes":
+        if len(args) != 1 or args[0].lower() not in ("on", "off"):
+            raise ParseError("usage: reflexes on|off")
+        return Local("reflexes", args[0].lower() == "on")
     if cmd in ("quit", "exit"):
         return Local("quit")
 
@@ -247,6 +263,8 @@ class CommandCompleter(Completer):
             options = (*EMOTIONS, "transition")
         elif words[0].lower() == "send" and index == 1:
             options = SEND_NAMES
+        elif words[0].lower() == "reflexes" and index == 1:
+            options = ("on", "off")
         else:
             return
         prefix = current.lower()
@@ -257,15 +275,15 @@ class CommandCompleter(Completer):
 
 # ---- console ------------------------------------------------------------------
 
-PhoneCheck = Callable[[], Awaitable[str]]
-
-
 class Console:
-    def __init__(self, hub: Hub, *, phone_check: PhoneCheck | None = None,
+    """`app` provides the console-only commands: async phone() and calibrate(seconds) -> str,
+    sensors() -> str, set_reflexes(on) -> str, camera_status() -> str (joii.app.Brain)."""
+
+    def __init__(self, hub: Hub, *, app: Any = None,
                  write: Callable[[str], None] | None = None, show_streams: bool = False,
                  interactive: bool | None = None, history_file: Path | None = None) -> None:
         self.hub = hub
-        self.phone_check = phone_check
+        self.app = app
         self.show_streams = show_streams
         self._write = write or self._stdout
         # Interactive = a real terminal: use prompt_toolkit. Otherwise plain line reading.
@@ -310,14 +328,21 @@ class Console:
                 self.print(HELP)
             elif action.action == "clients":
                 self.print(describe_clients(self.hub.registry.all()))
-            elif action.action == "phone":
-                if self.phone_check is None:
-                    self.print("phone check not available")
-                else:
-                    self.print("checking the phone...")
-                    self.print(await self.phone_check())
             elif action.action == "quit":
                 return False
+            elif self.app is None:
+                self.print(f"{action.action}: not available")
+            elif action.action == "phone":
+                self.print("checking the phone...")
+                self.print(await self.app.phone())
+            elif action.action == "sensors":
+                self.print(self.app.sensors())
+            elif action.action == "calibrate":
+                self.print(await self.app.calibrate(action.arg))
+            elif action.action == "reflexes":
+                self.print(self.app.set_reflexes(action.arg))
+            elif action.action == "camera":
+                self.print(self.app.camera_status())
             return True
         sent = await self.hub.send_command(action.name, action.data, action.cap)
         if sent:
