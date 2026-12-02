@@ -14,13 +14,22 @@ The hub serves the face app and the body WebSocket on one port (default 8765), c
 
 ```sh
 cd brain
-python -m pip install -e .        # websockets and prompt_toolkit (add [dev] for pytest)
+python -m pip install -e .        # aiohttp, websockets, prompt_toolkit (add [dev] for pytest)
 python -m joii
 ```
 
 Open **http://localhost:8765** in a browser on the PC: that's joii's face. It connects to the hub by itself. Click it for a tap, drag for a stroke, press and hold for a long press; the touches print in the console. Type `help` in the console, then try `face happy 0.7 curious 0.3`, `look 0.3 -0.2`, `say Hello`, `sleep`, `wake`, `clients` and `phone`. Up/down arrows recall history, Tab completes commands and emotions, and `quit` or Ctrl+C stops the hub.
 
-Options: `--port`, `--host`, `--phone-host`, `--log-dir`, `--no-console` (see `python -m joii --help`), or `JOII_HUB_PORT`, `JOII_HUB_HOST` and `PHONE_HOST` in `.env` (command-line flags win, then environment variables, then `.env`). Every message in and out is logged to `logs/YYYY-MM-DD.jsonl` (gitignored).
+**Sensors and reflexes.** With SensorServer running on the phone, the hub streams its motion, light and compass readings and reacts: picked up (surprised), shaken or dropped (scared), put down (neutral), dark (sleepy), light again (curious). These derived events print in the console as they happen. Console commands:
+
+- `sensors`: one-line live summary (motion, lux, heading, orientation)
+- `calibrate [seconds]`: with the phone lying still, records its resting baseline (saved to `data/calibration.json`, gitignored). Do this once per phone.
+- `reflexes on|off`: turn the face reactions on or off while testing (events are still detected and printed)
+- `camera`: camera stream status (connected, resolution, fps)
+
+**Camera preview.** In the dev panel, click "show camera" to see DroidCam's picture with its resolution and frame rate. The hub reads the phone's camera once and re-serves it at `http://localhost:8765/camera.mjpg` (DroidCam's free version allows one viewer, so nothing else should connect to the phone directly). It's off by default to save CPU, shows "camera offline" when DroidCam isn't reachable, and recovers by itself.
+
+Options: `--port`, `--host`, `--phone-host`, `--log-dir`, `--no-console` (see `python -m joii --help`), or `JOII_HUB_PORT`, `JOII_HUB_HOST` and `PHONE_HOST` in `.env` (command-line flags win, then environment variables, then `.env`). Every message in and out is logged to `logs/YYYY-MM-DD.jsonl` (gitignored), along with each reflex event and a few seconds of raw sensor data around it.
 
 Tests: `cd brain` then `python -m pytest`.
 
@@ -34,6 +43,7 @@ The phone is a pure sensor feed on the home network: it's on the router's Wi-Fi,
 2. **Reserve the phone's address in the router.** In the router's DHCP or LAN settings, add a reservation for the phone so it always gets the same address (e.g. `192.168.0.4`; SensorServer shows the phone's current address). The menu name depends on the router. Android may use a randomized MAC address per network; if the reservation doesn't stick, set the phone's Wi-Fi privacy option for that network to use the device MAC.
 3. **Set `PHONE_HOST`.** Copy `.env.example` to `.env` (if you haven't) and set `PHONE_HOST=192.168.0.4`.
 4. **Start the phone apps.** Open DroidCam (camera, port 4747) and SensorServer, and press Start in SensorServer (WebSocket, port 8080).
+   SensorServer picks its network address once, when you press Start. If the hub says port 8080 is closed while the app shows it running (e.g. it was started while USB tethering was on), press Stop and then Start again with the phone on Wi-Fi.
 5. **Run the hub** (`cd brain`, `python -m joii`). The startup status shows whether the phone, DroidCam and SensorServer are reachable, with a hint for anything that isn't. After changing something on the phone, type `phone` to check again.
 6. **Open http://localhost:8765** on the PC.
 

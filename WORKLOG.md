@@ -30,7 +30,7 @@ A running log of every work session, newest first. Updated at the end of each se
 
 **Open issues / next**
 - The phone stopped answering on 192.168.0.4 near the end of the session, so the reflexes, calibration and live camera frames haven't been tested on the real phone.
-- README not yet updated for the camera, the new console commands or aiohttp.
+- README updated afterwards (camera preview, sensors and reflexes, new console commands, SensorServer Stop/Start tip); the camera preview's offline state was checked in a headless browser.
 - Next: physical tests, then milestone 4.
 
 ---
