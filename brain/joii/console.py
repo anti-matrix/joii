@@ -1,9 +1,11 @@
 """Interactive hub console: type commands for the body, watch its events.
 
-Parsing is a pure function (`parse_command`) so it can be unit tested; the
-`Console` class reads lines from stdin on a daemon thread (so Ctrl+C always
-exits) and prints events as they arrive. Output is ASCII only so it works in
-any Windows console code page.
+Parsing is a pure function (`parse_command`) so it can be unit tested. In a
+terminal, the `Console` uses prompt_toolkit: events print above the input line
+without breaking what is being typed, with history (up/down arrows) and tab
+completion. When stdin is not a terminal (piped input, tests), it reads plain
+lines on a daemon thread instead. Output is ASCII only so it works in any
+Windows console code page.
 """
 
 from __future__ import annotations
@@ -14,7 +16,14 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Iterable
+
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.document import Document
+from prompt_toolkit.history import FileHistory, History, InMemoryHistory
+from prompt_toolkit.patch_stdout import patch_stdout
 
 from .body.hub import Hub
 from .body.protocol import EMOTIONS
@@ -38,14 +47,21 @@ Commands (sent to every connected component that announced the capability):
 
 Console:
   clients                     list connected components and their caps
+  phone                       find the phone on the USB tether again and probe DroidCam/SensorServer
   help                        this text
-  quit                        stop the hub (Ctrl+C works too)"""
+  quit                        stop the hub (Ctrl+C works too)
+Up/down arrows: history. Tab: complete commands and emotions."""
 
 # Capability a component must have announced to receive each command.
 COMMAND_CAPS = {
     "face": "face", "blink": "face", "look": "face", "say": "face",
     "sleep": "face", "wake": "face", "vibrate": "vibrate",
 }
+
+CONSOLE_COMMANDS = ("face", "blink", "look", "say", "vibrate", "sleep", "wake", "send",
+                    "clients", "phone", "help", "quit")
+# Protocol command names offered after `send` (move and arm are reserved for the ESP32 body).
+SEND_NAMES = ("face", "blink", "look", "say", "vibrate", "sleep", "wake", "move", "arm")
 
 
 class ParseError(ValueError):
@@ -62,7 +78,7 @@ class Send:
 
 @dataclass(frozen=True)
 class Local:
-    """A console-only action: help, clients or quit."""
+    """A console-only action: help, clients, phone or quit."""
     action: str
 
 
@@ -131,9 +147,9 @@ def parse_command(line: str) -> Send | Local | None:
 
     if cmd in ("help", "?", "h"):
         return Local("help")
-    if cmd == "clients":
+    if cmd in ("clients", "phone"):
         _no_args(cmd, args)
-        return Local("clients")
+        return Local(cmd)
     if cmd in ("quit", "exit"):
         return Local("quit")
 
@@ -213,30 +229,59 @@ def describe_clients(components: list[Component]) -> str:
     return "\n".join(lines)
 
 
+# ---- completion -----------------------------------------------------------------
+
+class CommandCompleter(Completer):
+    """Tab completion: command names first, then emotions after `face`, names after `send`."""
+
+    def get_completions(self, document: Document, complete_event) -> Iterable[Completion]:
+        text = document.text_before_cursor
+        words = text.split()
+        if not words or text.endswith(" "):
+            current, index = "", len(words)
+        else:
+            current, index = words[-1], len(words) - 1
+        if index == 0:
+            options: Iterable[str] = CONSOLE_COMMANDS
+        elif words[0].lower() == "face":
+            options = (*EMOTIONS, "transition")
+        elif words[0].lower() == "send" and index == 1:
+            options = SEND_NAMES
+        else:
+            return
+        prefix = current.lower()
+        for option in options:
+            if option.startswith(prefix):
+                yield Completion(option, start_position=-len(current))
+
+
 # ---- console ------------------------------------------------------------------
 
+PhoneCheck = Callable[[], Awaitable[str]]
+
+
 class Console:
-    def __init__(self, hub: Hub, write: Callable[[str], None] | None = None,
-                 show_streams: bool = False, interactive: bool | None = None) -> None:
+    def __init__(self, hub: Hub, *, phone_check: PhoneCheck | None = None,
+                 write: Callable[[str], None] | None = None, show_streams: bool = False,
+                 interactive: bool | None = None, history_file: Path | None = None) -> None:
         self.hub = hub
+        self.phone_check = phone_check
         self.show_streams = show_streams
         self._write = write or self._stdout
-        # Interactive: redraw the prompt after each printed line (stdin is a terminal).
+        # Interactive = a real terminal: use prompt_toolkit. Otherwise plain line reading.
         if interactive is None:
-            interactive = sys.stdin is not None and sys.stdin.isatty()
-        self._interactive = interactive
+            interactive = all(s is not None and s.isatty() for s in (sys.stdin, sys.stdout))
+        self.interactive = interactive
+        self.history_file = history_file
 
     @staticmethod
     def _stdout(text: str) -> None:
+        # While prompt_toolkit runs, sys.stdout is its proxy: text appears above the input line.
         sys.stdout.write(_ascii(text))
         sys.stdout.flush()
 
     def print(self, line: str) -> None:
-        # Clear the prompt line, print, then redraw the prompt.
-        if self._interactive:
-            self._write(f"\r{line}\n{PROMPT}")
-        else:
-            self._write(f"{line}\n")
+        self._write(f"{line}\n")
 
     def on_event(self, kind: str, comp: Component | None, payload: Any) -> None:
         t = _clock()
@@ -265,6 +310,12 @@ class Console:
                 self.print(HELP)
             elif action.action == "clients":
                 self.print(describe_clients(self.hub.registry.all()))
+            elif action.action == "phone":
+                if self.phone_check is None:
+                    self.print("phone check not available")
+                else:
+                    self.print("checking the phone...")
+                    self.print(await self.phone_check())
             elif action.action == "quit":
                 return False
             return True
@@ -278,7 +329,35 @@ class Console:
         return True
 
     async def run(self) -> None:
-        """Read and execute lines until quit. On end of input, keep the hub running."""
+        """Read and execute lines until quit (or Ctrl+C / Ctrl+D in a terminal)."""
+        if self.interactive:
+            await self._run_prompt()
+        else:
+            await self._run_plain()
+
+    def _history(self) -> History:
+        if self.history_file is None:
+            return InMemoryHistory()
+        try:
+            self.history_file.parent.mkdir(parents=True, exist_ok=True)
+            return FileHistory(str(self.history_file))
+        except OSError:
+            return InMemoryHistory()
+
+    async def _run_prompt(self) -> None:
+        session: PromptSession[str] = PromptSession(
+            history=self._history(), completer=CommandCompleter(), complete_while_typing=False)
+        with patch_stdout():
+            while True:
+                try:
+                    line = await session.prompt_async(PROMPT)
+                except (KeyboardInterrupt, EOFError):  # Ctrl+C, Ctrl+D
+                    return
+                if not await self.execute(line):
+                    return
+
+    async def _run_plain(self) -> None:
+        """Piped input: read lines on a daemon thread; at end of input keep the hub running."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
 
@@ -288,14 +367,11 @@ class Console:
                     line = sys.stdin.readline()
                 except (OSError, ValueError):
                     line = ""
+                loop.call_soon_threadsafe(queue.put_nowait, line or None)
                 if not line:
-                    loop.call_soon_threadsafe(queue.put_nowait, None)
                     return
-                loop.call_soon_threadsafe(queue.put_nowait, line)
 
         threading.Thread(target=reader, name="console-stdin", daemon=True).start()
-        if self._interactive:
-            self._write(PROMPT)
         while True:
             line = await queue.get()
             if line is None:
@@ -303,5 +379,3 @@ class Console:
                 await asyncio.Event().wait()
             if not await self.execute(line):
                 return
-            if self._interactive and not line.strip():
-                self._write(PROMPT)

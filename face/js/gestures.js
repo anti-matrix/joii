@@ -7,6 +7,8 @@
 //
 // x, y are the finger position in 0..1 of the screen (0,0 = top left).
 // A three-finger tap is reserved for the dev panel and is not reported.
+// Pointer events make a mouse behave the same: click = tap, drag = stroke,
+// hold = long_press (left button only).
 
 const LONG_PRESS_MS = 500;
 const STROKE_EVERY_MS = 250;
@@ -35,6 +37,8 @@ export function attachGestures(el, { onGesture, onThreeFinger, onAnyDown }) {
   };
 
   el.addEventListener('pointerdown', (e) => {
+    // A mouse stands in for a finger with its main button only (no right/middle clicks).
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     onAnyDown?.(e);
     pointers.set(e.pointerId, e);
     try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }

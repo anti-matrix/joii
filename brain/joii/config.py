@@ -41,10 +41,12 @@ class HubSettings:
     port: int
     face_dir: Path
     log_dir: Path
+    phone_host: str | None  # None: discover the phone on the USB tether
 
 
 def hub_settings(host: str | None = None, port: int | None = None, face_dir: str | None = None,
-                 log_dir: str | None = None, env_file: Path | None = None) -> HubSettings:
+                 log_dir: str | None = None, phone_host: str | None = None,
+                 env_file: Path | None = None) -> HubSettings:
     dotenv = read_dotenv(env_file or REPO_ROOT / ".env")
 
     def pick(cli, key, default):
@@ -62,4 +64,5 @@ def hub_settings(host: str | None = None, port: int | None = None, face_dir: str
         port=port_int,
         face_dir=Path(pick(face_dir, "JOII_FACE_DIR", REPO_ROOT / "face")),
         log_dir=Path(pick(log_dir, "JOII_LOG_DIR", REPO_ROOT / "logs")),
+        phone_host=(str(pick(phone_host, "PHONE_HOST", "")).strip() or None),
     )

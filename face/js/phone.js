@@ -46,12 +46,21 @@ export function vibrate(ms) {
   return navigator.vibrate(n);
 }
 
+// True when this page runs on the phone (a mobile browser), not in a desktop browser on the PC.
+export function onPhone() {
+  const uaData = navigator.userAgentData;
+  if (uaData && typeof uaData.mobile === 'boolean') return uaData.mobile;
+  return /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+}
+
 // Resolves to the BatteryManager, or null if the Battery API is unavailable or blocked.
+// Only the phone's battery is the body's battery: on the PC this is always null, so the
+// face there neither announces the `battery` capability nor sends battery events.
 let batteryPromise = null;
 export function getBattery() {
   if (!batteryPromise) {
     batteryPromise = (async () => {
-      if (typeof navigator.getBattery !== 'function') return null;
+      if (!onPhone() || typeof navigator.getBattery !== 'function') return null;
       try {
         const b = await navigator.getBattery();
         return b && typeof b.level === 'number' ? b : null;

@@ -133,8 +133,9 @@ document.addEventListener('visibilitychange', () => {
 attachGestures(document.getElementById('face'), {
   onGesture: (touch) => sendEvent('touch', touch),
   onThreeFinger: () => dev.toggle(),
-  onAnyDown: () => {
-    phone.enterFullscreen();
+  onAnyDown: (e) => {
+    // Fullscreen on the first tap is for the phone; on the PC the mouse leaves the window alone.
+    if (e.pointerType !== 'mouse') phone.enterFullscreen();
     phone.requestWakeLock();
   },
 });
@@ -201,7 +202,8 @@ function getStatusText() {
   if (link.status === 'waiting') s += ` (retry in ${Math.max(0, Math.ceil((link.retryAt - Date.now()) / 1000))}s)`;
   if (link.url) s += ` · ${link.url}`;
   s += ` · wake lock: ${phone.phoneState.wakeLock}`;
-  s += ` · battery: ${battery ? `${Math.round(battery.level * 100)}%${battery.charging ? ' charging' : ''}` : 'n/a'}`;
+  s += ` · battery: ${battery ? `${Math.round(battery.level * 100)}%${battery.charging ? ' charging' : ''}`
+    : phone.onPhone() ? 'n/a' : 'not reported (face on the PC)'}`;
   s += sleepReasons.size ? ` · asleep (${[...sleepReasons].join(', ')})` : ' · awake';
   return s;
 }

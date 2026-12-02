@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 dependencies = [
     "websockets>=14",  # the new asyncio server API (process_request, http11.Response)
+    "prompt_toolkit>=3.0.43",  # console: events print above the input line, history, completion
 ]
 
 [project.optional-dependencies]

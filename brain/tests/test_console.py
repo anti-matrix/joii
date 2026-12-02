@@ -89,3 +89,8 @@ def test_send_raw():
 def test_unknown_command():
     with pytest.raises(ParseError, match="unknown command"):
         parse_command("dance")
+
+
+def test_phone_and_clients_take_no_arguments():
+    with pytest.raises(ParseError, match="no arguments"):
+        parse_command("phone now")
