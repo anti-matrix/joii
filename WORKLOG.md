@@ -4,6 +4,48 @@ A running log of every work session, newest first. Updated at the end of each se
 
 ---
 
+## 2026-12-01 (session 4): Real setup: phone as sensor feed, face on the PC
+
+**Done**
+- Milestone 2 approved, including all eight decisions. Milestone 3 not started.
+- New setup:
+  - The phone (on the home router's Wi-Fi at reserved 192.168.0.4) runs only DroidCam and SensorServer.
+  - The PC (on the same router by Ethernet, no Wi-Fi adapter) shows the face in a browser at http://localhost:8765, with the mouse as touch.
+  - USB tethering is the fallback. The face on the phone is optional.
+- `docs/phone-spec.md` (local) is now v0.3:
+  - The home network is the primary link, with a DHCP reservation for the phone; USB tethering is a documented fallback, including SensorServer's all-interfaces option and turning mobile data off.
+  - The phone is a sensor feed and the face is on the PC; mouse = touch; the phone face is optional, with the Brave flag and firewall rule.
+  - New battery rule, and the eight milestone 2 decisions are recorded. Milestone 2 is marked done.
+- Phone discovery (`brain/joii/body/phone.py`):
+  - `PHONE_HOST` first; the USB tether gateway as fallback.
+  - DroidCam (HTTP 4747) and SensorServer (port 8080) probes, a startup status block with hints, and a console command `phone`.
+  - Startup prints `http://localhost:8765` first.
+- Console on prompt_toolkit: events print above the input line, with history and Tab completion. Tested in a real Windows console: a half-typed line survives incoming events, and Ctrl+C and `quit` exit with code 0.
+- Face app: mouse input checked with real mouse events in headless Edge (tap, stroke every 250 ms, release, long_press). Fixed: right-clicks counted as taps, and mouse clicks triggered fullscreen. The battery capability and events are now sent only when the face runs on a phone.
+- README: rewritten Network setup (home network, tether fallback, optional phone face). `.env.example`: `PHONE_HOST=192.168.0.4`.
+- Tests: 113 pass.
+
+**Commits**
+- `b526791` Adapt the hub to the real setup: phone as sensor feed, face on the PC
+- The commit that adds this entry: "Update WORKLOG for session 4".
+
+**Decisions**
+- **Adapter list through .NET's `NetworkInterface` API via PowerShell**: no new dependency and under a second. `ipconfig` output is localized (Portuguese here), and `Get-NetIPConfiguration` took about 6 s.
+- **Discovery order**: `PHONE_HOST` counts as reachable if the phone answers at all, even with a closed port. Otherwise the tether gateway, if a tether adapter exists. No subnet scan when `PHONE_HOST` is unset; the hint says to set it.
+- **Probe timeout 4 s**: Windows retries a refused connection for a steady 2.02 s, so 1.5 s (and then 3 s) misread "app closed" as "no answer".
+- **"Is this the phone?" = mobile browser** (`navigator.userAgentData.mobile`, or the user agent as fallback). The face only reports battery there.
+- **Mouse = touch** with the left button only, and no fullscreen on mouse clicks (fullscreen on the first tap is for the phone).
+- **Console history file** at `logs/console_history.txt` (gitignored with logs/), so history survives restarts.
+- **prompt_toolkit only in a real terminal**: with piped input the console reads plain lines, as before (used in tests).
+
+**Open issues / next**
+- Not yet seen: DroidCam answering on 192.168.0.4 while open (it was closed during the checks; it did answer over the tether earlier).
+- Not yet tried: the optional phone-face mode (Brave flag and firewall); SensorServer over the tether with the all-interfaces option.
+- The face on the PC still announces `vibrate`, which does nothing on a desktop. Harmless, but the brain may think it can vibrate the body.
+- Next: milestone 3 (SensorServer bridge: motion, light, compass; first reflexes).
+
+---
+
 ## 2026-12-01 (session 3): Local-first spec, milestone 2 (the hub)
 
 **Done**
