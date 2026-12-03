@@ -12,6 +12,12 @@ has no length, the JPEG end marker is used instead.
 
 States: off (no viewers), connecting, streaming, offline (with a reason; it keeps
 retrying while anyone watches and recovers by itself).
+
+Rotation: DroidCam sends frames in the camera sensor's native orientation
+(landscape). `rotation` is how far to turn a frame clockwise so it shows the
+world upright, from the phone's orientation (the reflexes' gravity-based state)
+or a fixed CAMERA_ROTATE setting. The preview rotates in the browser; milestone 4's
+vision must rotate the actual frames the same way before detection.
 """
 
 from __future__ import annotations
@@ -27,6 +33,28 @@ RETRY_S = 2.0
 IDLE_STOP_S = 5.0  # keep the upstream this long after the last viewer leaves
 READ_TIMEOUT_S = 5.0
 MAX_FRAME = 8 * 1024 * 1024
+
+# Clockwise rotation for each phone orientation, for a back camera whose sensor is mounted
+# landscape with its top at the phone's right edge (Android's usual sensor orientation of 90).
+# face_up, face_down and tilted keep the last rotation: the gravity vector doesn't say.
+ORIENTATION_ROTATION = {"upright": 90, "landscape_left": 0, "upside_down": 270, "landscape_right": 180}
+ROTATIONS = (0, 90, 180, 270)
+
+
+def parse_rotate(value: str | int | None) -> int | None:
+    """A CAMERA_ROTATE setting: 0/90/180/270, or auto (None)."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ("", "auto"):
+        return None
+    try:
+        degrees = int(text)
+    except ValueError:
+        degrees = -1
+    if degrees not in ROTATIONS:
+        raise ValueError(f"CAMERA_ROTATE must be 0, 90, 180, 270 or auto, got {value!r}")
+    return degrees
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:
@@ -86,8 +114,11 @@ async def read_mjpeg(reader: asyncio.StreamReader) -> AsyncIterator[bytes]:
 class CameraProxy:
     def __init__(self, host: str | None = None, port: int = DROIDCAM_PORT,
                  idle_stop_s: float = IDLE_STOP_S, retry_s: float = RETRY_S,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, rotate: int | None = None) -> None:
         self.host = host
+        self.rotate_setting = rotate  # fixed rotation, or None for auto (from the orientation)
+        self.orientation: str | None = None
+        self._auto_rotation = 90  # until the orientation is known: the phone is usually upright
         self.port = port
         self.idle_stop_s = idle_stop_s
         self.retry_s = retry_s
@@ -112,6 +143,22 @@ class CameraProxy:
             if self._viewers:
                 self._ensure_upstream()
 
+    # ---- rotation ----------------------------------------------------------------
+
+    def set_orientation(self, state: str | None) -> None:
+        self.orientation = state
+        if state in ORIENTATION_ROTATION:
+            self._auto_rotation = ORIENTATION_ROTATION[state]
+
+    @property
+    def rotation(self) -> int:
+        return self.rotate_setting if self.rotate_setting is not None else self._auto_rotation
+
+    def rotation_text(self) -> str:
+        if self.rotate_setting is not None:
+            return f"rotate {self.rotate_setting} (CAMERA_ROTATE)"
+        return f"rotate {self.rotation} (auto, phone {self.orientation or 'orientation unknown'})"
+
     # ---- status ------------------------------------------------------------------
 
     def fps(self) -> float:
@@ -130,13 +177,17 @@ class CameraProxy:
             "fps": self.fps() if self.state == "streaming" else 0.0,
             "frames": self.frame_no,
             "viewers": self._viewers,
+            "rotate": self.rotation,
+            "rotate_mode": "fixed" if self.rotate_setting is not None else "auto",
+            "orientation": self.orientation,
         }
 
     def status_line(self) -> str:
         s = self.status()
         if s["state"] == "streaming":
             res = f"{s['width']}x{s['height']}" if s["width"] else "size unknown"
-            return f"streaming from {s['source']}: {res}, {s['fps']} fps, {s['viewers']} viewer(s)"
+            return (f"streaming from {s['source']}: {res}, {s['fps']} fps, {s['viewers']} viewer(s), "
+                    f"{self.rotation_text()}")
         if s["state"] == "off":
             return "off (starts when someone opens the preview)" + (f"; source {s['source']}" if s["source"] else "")
         return f"{s['state']}: {s['detail']}" + (f" ({s['viewers']} viewer(s))" if s["viewers"] else "")

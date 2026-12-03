@@ -14,7 +14,8 @@ The hub serves the face app and the body WebSocket on one port (default 8765), c
 
 ```sh
 cd brain
-python -m pip install -e .        # aiohttp, websockets, prompt_toolkit (add [dev] for pytest)
+python -m pip install -e .        # aiohttp (hub and camera stream), websockets (SensorServer client),
+                                  # prompt_toolkit (console); add [dev] for pytest
 python -m joii
 ```
 
@@ -25,13 +26,17 @@ Open **http://localhost:8765** in a browser on the PC: that's joii's face. It co
 - `sensors`: one-line live summary (motion, lux, heading, orientation)
 - `calibrate [seconds]`: with the phone lying still, records its resting baseline (saved to `data/calibration.json`, gitignored). Do this once per phone.
 - `reflexes on|off`: turn the face reactions on or off while testing (events are still detected and printed)
-- `camera`: camera stream status (connected, resolution, fps)
+- `camera`: camera stream status (connected, resolution, fps, rotation)
+- `record <label> [seconds]`: records raw motion and light to `logs/traces/<label>-<time>.jsonl` (gitignored). It counts down 3 s (keep the phone lying still), says GO, then records the move for `seconds` (default 4). It also lists the reflex events the recording would produce.
+- `replay <file|label|all>`: runs recorded traces through the reflexes and lists the events with their times, without the phone. A label replays its newest trace; `all` replays everything. The same works offline: `python -m joii.traces pickup`.
 
-**Camera preview.** In the dev panel, click "show camera" to see DroidCam's picture with its resolution and frame rate. The hub reads the phone's camera once and re-serves it at `http://localhost:8765/camera.mjpg` (DroidCam's free version allows one viewer, so nothing else should connect to the phone directly). It's off by default to save CPU, shows "camera offline" when DroidCam isn't reachable, and recovers by itself.
+Shaking is recognised by oscillation (several quick back-and-forth swings), not by how hard the phone moves, so picking it up or carrying it isn't a shake.
 
-Options: `--port`, `--host`, `--phone-host`, `--log-dir`, `--no-console` (see `python -m joii --help`), or `JOII_HUB_PORT`, `JOII_HUB_HOST` and `PHONE_HOST` in `.env` (command-line flags win, then environment variables, then `.env`). Every message in and out is logged to `logs/YYYY-MM-DD.jsonl` (gitignored), along with each reflex event and a few seconds of raw sensor data around it.
+**Camera preview.** In the dev panel, click "show camera" to see DroidCam's picture with its resolution and frame rate. DroidCam sends landscape frames; the preview turns them upright from the phone's orientation (upright, upside down, landscape left or right; lying flat keeps the last one). If it turns the wrong way, set `CAMERA_ROTATE` to 0, 90, 180 or 270 in `.env` (or `--camera-rotate`); `auto` is the default. The hub reads the phone's camera once and re-serves it at `http://localhost:8765/camera.mjpg` (DroidCam's free version allows one viewer, so nothing else should connect to the phone directly). It's off by default to save CPU, shows "camera offline" when DroidCam isn't reachable, and recovers by itself.
 
-Tests: `cd brain` then `python -m pytest`.
+Options: `--port`, `--host`, `--phone-host`, `--camera-rotate`, `--log-dir`, `--no-console` (see `python -m joii --help`), or `JOII_HUB_PORT`, `JOII_HUB_HOST`, `PHONE_HOST` and `CAMERA_ROTATE` in `.env` (command-line flags win, then environment variables, then `.env`). Every message in and out is logged to `logs/YYYY-MM-DD.jsonl` (gitignored), along with each reflex event and a few seconds of raw sensor data around it.
+
+Tests: `cd brain` then `python -m pytest`. Face tests (Node 18+, no packages): `node --test "face/tests/*.test.mjs"` from the repo root.
 
 The face app also runs without a brain from any static server, e.g. `python -m http.server 8000 -d face`, for working on the face alone. Dev panel: the faint dot in the top-right corner, or a three-finger tap on a touchscreen.
 
@@ -43,7 +48,7 @@ The phone is a pure sensor feed on the home network: it's on the router's Wi-Fi,
 2. **Reserve the phone's address in the router.** In the router's DHCP or LAN settings, add a reservation for the phone so it always gets the same address (e.g. `192.168.0.4`; SensorServer shows the phone's current address). The menu name depends on the router. Android may use a randomized MAC address per network; if the reservation doesn't stick, set the phone's Wi-Fi privacy option for that network to use the device MAC.
 3. **Set `PHONE_HOST`.** Copy `.env.example` to `.env` (if you haven't) and set `PHONE_HOST=192.168.0.4`.
 4. **Start the phone apps.** Open DroidCam (camera, port 4747) and SensorServer, and press Start in SensorServer (WebSocket, port 8080).
-   SensorServer picks its network address once, when you press Start. If the hub says port 8080 is closed while the app shows it running (e.g. it was started while USB tethering was on), press Stop and then Start again with the phone on Wi-Fi.
+   SensorServer picks its network address once, when you press Start. If the hub says port 8080 is closed while the app shows it running (e.g. it was started while USB tethering was on, or before the phone joined the Wi-Fi), press **Stop and then Start** again on the current network.
 5. **Run the hub** (`cd brain`, `python -m joii`). The startup status shows whether the phone, DroidCam and SensorServer are reachable, with a hint for anything that isn't. After changing something on the phone, type `phone` to check again.
 6. **Open http://localhost:8765** on the PC.
 
@@ -53,7 +58,7 @@ If the home network isn't available, link the phone by cable:
 
 1. Plug the phone into the PC and turn on **USB tethering** (Settings > Connections > Mobile Hotspot and Tethering). Windows adds a network adapter ("Remote NDIS based Internet Sharing Device") and the phone becomes its gateway.
 2. Turn **mobile data off** on the phone during the session, so Windows doesn't send internet traffic through the phone.
-3. In SensorServer's settings, enable the option to **listen on all interfaces**; by default it only listens on its Wi-Fi address, so the tether can't reach it.
+3. In SensorServer's settings, enable **Listen on 0.0.0.0** (all interfaces); by default it only listens on its Wi-Fi address, so the tether can't reach it. Then press Stop and Start.
 4. Run the hub. If `PHONE_HOST` doesn't answer (or isn't set), it finds the phone as the tether's gateway by itself. Tether addresses change whenever tethering is toggled or the cable is replugged; type `phone` to look again.
 
 ### Optional: the face on the phone

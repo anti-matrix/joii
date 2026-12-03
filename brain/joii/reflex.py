@@ -8,11 +8,14 @@ reaction through the hub when reactions are on.
 
 Derived events:
 - picked_up   a clear acceleration change (or rotation) after a period of stillness
-- shaken      sustained high variance of the acceleration magnitude
+- shaken      oscillation: several direction reversals of the gravity-free acceleration
+              (high-passed) within a short window, each swing above an amplitude threshold;
+              not within a second after picked_up or freefall, so the pickup itself can't count
 - freefall    total acceleration near zero for more than about 80 ms
 - put_down    still again after being moved (picked up, shaken or dropped)
 - dark/bright lux crossing thresholds with hysteresis and a few seconds of persistence
-- orientation state change: face_up, face_down, upright, upside_down, on_side, tilted
+- orientation state change: face_up, face_down, upright, upside_down, landscape_left,
+  landscape_right, tilted (landscape_left: the phone's top points left, seen from the screen)
 
 Every event has a cooldown so it doesn't spam (orientation uses persistence instead).
 """
@@ -39,6 +42,7 @@ G = 9.81
 class ReflexConfig:
     """All thresholds in one place. Accelerations in m/s^2, rotation in rad/s, times in seconds."""
     gravity: float = G  # resting |a|; replaced by the calibrated baseline
+    accel_noise: float = 0.0  # calibrated std of |a| at rest (0 = not calibrated)
     # stillness
     still_window: float = 1.0  # stillness is judged over this window
     still_accel_std: float = 0.25  # std of |a| below this ...
@@ -49,10 +53,17 @@ class ReflexConfig:
     pickup_accel_delta: float = 1.5  # | |a| - gravity | above this ...
     pickup_gyro: float = 1.2  # ... or |gyro| above this
     pickup_samples: int = 2  # on this many consecutive samples (a single bump isn't a pickup)
-    # shake: spread of the acceleration vector (all three axes; |a| alone is dominated by gravity)
-    shake_window: float = 0.6
-    shake_accel_std: float = 4.0
-    shake_sustain: float = 0.3  # above the threshold this long = shaken
+    # shake = oscillation. Gravity is removed by a high-pass filter (a slow running average per
+    # axis is the gravity estimate); a reversal is a swing of that signal from beyond +amp to
+    # beyond -amp (or back) on one axis. A pickup, a tilt or a carry step is one swing or two;
+    # a shake is many in quick succession.
+    shake_hp_tau: float = 0.3  # time constant of the gravity estimate (s); ~0.5 Hz high-pass
+    shake_amp: float = 4.0  # each swing must pass +-this (m/s^2) ...
+    shake_amp_noise: float = 20.0  # ... or this many times the calibrated noise, whichever is larger
+    shake_reversals: int = 4  # this many reversals on one axis ...
+    shake_window: float = 0.8  # ... within this long = shaken
+    shake_after_pickup: float = 1.0  # no shake this long after picked_up (the pickup motion itself)
+    shake_after_freefall: float = 1.0  # nor after a freefall (the landing bounces)
     # freefall
     freefall_accel: float = 2.5
     freefall_time: float = 0.08
@@ -72,8 +83,13 @@ class ReflexConfig:
     def apply_calibration(self, cal: dict) -> None:
         """Use a calibration record: the resting |a| and noise set the stillness thresholds."""
         self.gravity = float(cal["gravity"])
+        self.accel_noise = float(cal["accel_std"])
         self.still_accel_std = max(ReflexConfig.still_accel_std, 4 * float(cal["accel_std"]))
         self.still_gyro = max(ReflexConfig.still_gyro, 4 * float(cal["gyro_mean"]))
+
+    @property
+    def shake_amp_now(self) -> float:
+        return max(self.shake_amp, self.shake_amp_noise * self.accel_noise)
 
 
 @dataclass(frozen=True)
@@ -95,7 +111,14 @@ class ReflexEngine:
         self.still_since: float | None = None
         self.freefall_since: float | None = None
         self.pickup_hits = 0
-        self.shake_since: float | None = None
+        # shake: gravity estimate per axis, last side (+1/-1) and peak of the current swing per
+        # axis, and the recent reversals as (t, axis, peak of the swing that just ended)
+        self.gravity_est: list[float] | None = None
+        self.last_t: float | None = None
+        self.swing_side = [0, 0, 0]
+        self.swing_peak = [0.0, 0.0, 0.0]
+        self.reversals: deque[tuple[float, int, float]] = deque()
+        self.shake_quiet_until = 0.0
         self.last_fired: dict[str, float] = {}
         self.light: str | None = None  # dark | bright
         self.light_pending: tuple[str, float] | None = None
@@ -141,13 +164,37 @@ class ReflexEngine:
                 and max(s[2] for s in win) < c.still_gyro
                 and abs(statistics.fmean(mags) - c.gravity) < c.pickup_accel_delta)
 
-    def _vector_std(self, t: float) -> float | None:
-        """sqrt(var(ax) + var(ay) + var(az)) over the shake window, without free-fall samples."""
-        c = self.config
-        win = [s for s in self._window(t, c.shake_window) if s[1] >= c.freefall_accel]
-        if len(win) < 5 or t - win[0][0] < 0.8 * c.shake_window:
-            return None
-        return math.sqrt(sum(statistics.pvariance(s[i] for s in win) for i in (3, 4, 5)))
+    def _high_pass(self, t: float, a: tuple[float, float, float]) -> tuple[float, float, float]:
+        """Acceleration minus a slow running average (the gravity estimate) on each axis."""
+        dt = t - self.last_t if self.last_t is not None else None
+        self.last_t = t
+        if self.gravity_est is None or dt is None or not 0 < dt < 0.5:  # first sample or a gap
+            self.gravity_est = list(a)
+            self.swing_side = [0, 0, 0]
+            return (0.0, 0.0, 0.0)
+        k = 1 - math.exp(-dt / self.config.shake_hp_tau)
+        for i in range(3):
+            self.gravity_est[i] += k * (a[i] - self.gravity_est[i])
+        return tuple(a[i] - self.gravity_est[i] for i in range(3))  # type: ignore[return-value]
+
+    def _count_reversals(self, t: float, hp: tuple[float, float, float]) -> None:
+        amp = self.config.shake_amp_now
+        for i, v in enumerate(hp):
+            side = 1 if v > amp else -1 if v < -amp else 0
+            if side and side != self.swing_side[i]:
+                if self.swing_side[i] and t >= self.shake_quiet_until:
+                    self.reversals.append((t, i, self.swing_peak[i]))
+                self.swing_side[i] = side
+                self.swing_peak[i] = 0.0
+            if self.swing_side[i]:
+                self.swing_peak[i] = max(self.swing_peak[i], abs(v))
+        while self.reversals and t - self.reversals[0][0] > self.config.shake_window:
+            self.reversals.popleft()
+
+    def _quiet_shake(self, until: float) -> None:
+        """No shake until then, and forget the swings so far (they belong to a pickup or a fall)."""
+        self.shake_quiet_until = max(self.shake_quiet_until, until)
+        self.reversals.clear()
 
     # ---- motion -----------------------------------------------------------------
 
@@ -157,7 +204,7 @@ class ReflexEngine:
         amag = math.sqrt(ax * ax + ay * ay + az * az)
         gmag = math.sqrt(float(d["gx"]) ** 2 + float(d["gy"]) ** 2 + float(d["gz"]) ** 2)
         self.samples.append((t, amag, gmag, ax, ay, az))
-        horizon = max(c.still_window, c.shake_window) + 1.0
+        horizon = c.still_window + 1.0
         while self.samples and t - self.samples[0][0] > horizon:
             self.samples.popleft()
 
@@ -178,23 +225,24 @@ class ReflexEngine:
                 fired = self._fire("freefall", t, {"ms": round((t - self.freefall_since) * 1000)})
                 if fired:
                     self.motion = "moving"
+                self._quiet_shake(t + c.shake_after_freefall)
                 out += fired
         else:
             self.freefall_since = None
 
-        # shaken: sustained spread of the acceleration vector over the shake window.
-        # Near-zero (falling) samples are left out, so a drop isn't also a shake.
-        std = self._vector_std(t)
-        if std is not None and std > c.shake_accel_std:
-            if self.shake_since is None:
-                self.shake_since = t
-            elif t - self.shake_since >= c.shake_sustain:
-                fired = self._fire("shaken", t, {"std": round(std, 2)})
+        # shaken: enough reversals on one axis within the window (see ReflexConfig)
+        self._count_reversals(t, self._high_pass(t, (ax, ay, az)))
+        if self.reversals and t >= self.shake_quiet_until:
+            per_axis = [[r for r in self.reversals if r[1] == i] for i in range(3)]
+            axis = max(range(3), key=lambda i: len(per_axis[i]))
+            if len(per_axis[axis]) >= c.shake_reversals:
+                gyro_peak = max((s[2] for s in self._window(t, c.shake_window)), default=0.0)
+                fired = self._fire("shaken", t, {
+                    "reversals": len(per_axis[axis]), "axis": "xyz"[axis],
+                    "peak": round(max(r[2] for r in per_axis[axis]), 2), "gyro": round(gyro_peak, 2)})
                 if fired:
                     self.motion = "moving"
                 out += fired
-        else:
-            self.shake_since = None
 
         # picked up: a clear change after resting, on consecutive samples (not while falling)
         delta = abs(amag - c.gravity)
@@ -203,6 +251,7 @@ class ReflexEngine:
             self.pickup_hits += 1
             if self.pickup_hits >= c.pickup_samples:
                 self.motion = "moving"
+                self._quiet_shake(t + c.shake_after_pickup)
                 out += self._fire("picked_up", t, {"accel_delta": round(delta, 2), "gyro": round(gmag, 2)})
         else:
             self.pickup_hits = 0
@@ -230,8 +279,10 @@ class ReflexEngine:
             state = "upright"
         elif ay < -lim:
             state = "upside_down"
-        elif abs(ax) > lim:
-            state = "on_side"
+        elif ax > lim:
+            state = "landscape_left"  # the right edge is up: the top points left
+        elif ax < -lim:
+            state = "landscape_right"
         else:
             state = "tilted"
         if state == self.orientation:

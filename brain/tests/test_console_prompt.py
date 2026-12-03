@@ -16,10 +16,14 @@ def complete(text):
 
 def test_complete_command_names():
     assert complete("") == ["face", "blink", "look", "say", "vibrate", "sleep", "wake", "send",
-                            "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "help", "quit"]
+                            "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "record", "replay",
+                            "help", "quit"]
     assert complete("s") == ["say", "sleep", "send", "sensors"]
     assert complete("PH") == ["phone"]
     assert complete("reflexes ") == ["on", "off"]
+    assert complete("record gen") == ["gentle_shake"]
+    assert complete("replay a") == ["all"]
+    assert complete("record pickup ") == []
 
 
 def test_complete_emotions_after_face():

@@ -10,6 +10,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .body.camera import parse_rotate
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_HOST = "0.0.0.0"
@@ -43,11 +45,12 @@ class HubSettings:
     log_dir: Path
     phone_host: str | None  # None: discover the phone on the USB tether
     data_dir: Path = REPO_ROOT / "data"  # local state such as the motion calibration (gitignored)
+    camera_rotate: int | None = None  # CAMERA_ROTATE: 0/90/180/270, None = auto (phone orientation)
 
 
 def hub_settings(host: str | None = None, port: int | None = None, face_dir: str | None = None,
                  log_dir: str | None = None, phone_host: str | None = None,
-                 env_file: Path | None = None) -> HubSettings:
+                 env_file: Path | None = None, camera_rotate: str | None = None) -> HubSettings:
     dotenv = read_dotenv(env_file or REPO_ROOT / ".env")
 
     def pick(cli, key, default):
@@ -67,4 +70,5 @@ def hub_settings(host: str | None = None, port: int | None = None, face_dir: str
         log_dir=Path(pick(log_dir, "JOII_LOG_DIR", REPO_ROOT / "logs")),
         phone_host=(str(pick(phone_host, "PHONE_HOST", "")).strip() or None),
         data_dir=Path(pick(None, "JOII_DATA_DIR", REPO_ROOT / "data")),
+        camera_rotate=parse_rotate(pick(camera_rotate, "CAMERA_ROTATE", "auto")),
     )

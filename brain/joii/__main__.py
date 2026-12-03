@@ -19,13 +19,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--phone-host", help="the phone's address (default: found on the USB tether, env PHONE_HOST)")
     p.add_argument("--face-dir", help="face app directory (default: the repo's face/)")
     p.add_argument("--log-dir", help="event log directory (default: the repo's logs/)")
+    p.add_argument("--camera-rotate", help="camera preview rotation: 0, 90, 180, 270 or auto "
+                                           "(default auto: from the phone's orientation, env CAMERA_ROTATE)")
     p.add_argument("--no-console", action="store_true", help="run without the interactive console")
     p.add_argument("--show-streams", action="store_true", help="print high-rate stream messages too")
     return p.parse_args(argv)
 
 
 async def run(args: argparse.Namespace) -> None:
-    settings = hub_settings(args.host, args.port, args.face_dir, args.log_dir, args.phone_host)
+    settings = hub_settings(args.host, args.port, args.face_dir, args.log_dir, args.phone_host,
+                            camera_rotate=args.camera_rotate)
     await Brain(settings, show_streams=args.show_streams, no_console=args.no_console).run()
 
 

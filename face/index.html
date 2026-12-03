@@ -57,8 +57,10 @@
       <span id="dev-camera-info" class="muted">off</span>
     </div>
     <div id="camera-box" hidden>
-      <img id="camera-img" alt="phone camera preview">
-      <canvas id="camera-overlay"></canvas><!-- milestone 4 draws detection boxes here -->
+      <div id="camera-frame"><!-- turned so the picture is upright -->
+        <img id="camera-img" alt="phone camera preview">
+      </div>
+      <canvas id="camera-overlay"></canvas><!-- milestone 4 draws detection boxes here, upright -->
       <div id="camera-offline">camera offline</div>
     </div>
 

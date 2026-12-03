@@ -56,6 +56,23 @@ class Trace:
             self._motion(s, 0.0, G + s * 0.5, 2.0, 1.0, 0.5)
         return self
 
+    def tilt(self, seconds, to=(0.0, G, 0.0), frm=(0.0, 0.0, G)):
+        """Turn the phone smoothly (gravity moves from one axis to another), with rotation."""
+        n = int(seconds * HZ)
+        for i in range(n):
+            f = (1 - math.cos(math.pi * (i + 1) / n)) / 2
+            a = [frm[k] + (to[k] - frm[k]) * f for k in range(3)]
+            m = math.sqrt(sum(x * x for x in a)) or 1
+            self._motion(*(x * G / m for x in a), 3.0, 0.5, 0.2)
+        return self
+
+    def carry(self, seconds, step_hz=1.8, amplitude=3.0):
+        """Walking with the phone in hand: a vertical bounce at the step rate."""
+        for i in range(int(seconds * HZ)):
+            b = amplitude * math.sin(2 * math.pi * step_hz * i / HZ)
+            self._motion(self.rng.gauss(0, 0.3), G + b, self.rng.gauss(0, 0.3), 0.3, 0.2, 0.1)
+        return self
+
     def fall(self, seconds):
         for _ in range(int(seconds * HZ)):
             self._motion(0.1, 0.2, 0.3, 1.0, 0.5, 0.2)
@@ -101,6 +118,57 @@ def test_shake_then_put_down():
 def test_gentle_handling_is_not_a_shake():
     tr = Trace().rest(2).shake(2.0, amplitude=2.0)
     assert "shaken" not in tr.names()
+
+
+def test_shake_is_oscillation_not_magnitude():
+    # One hard jolt each way is two reversals at most: not a shake.
+    tr = Trace().rest(2)
+    for v in (12.0, -12.0, 0.0):
+        for _ in range(8):
+            tr._motion(v, 0.0, G)
+    tr.rest(2)
+    assert "shaken" not in tr.names()
+
+
+def test_shake_event_data():
+    tr = Trace().rest(2).shake(1.0)
+    data = next(d for n, _, d in tr.derived if n == "shaken")
+    assert data["axis"] == "x" and data["reversals"] >= 4 and data["peak"] > 4.0
+
+
+def test_pickup_with_a_tilt_is_not_a_shake():
+    # Picked up from the table and turned upright, roughly: picked_up only.
+    tr = Trace().rest(3).lift(0.3).tilt(0.4).rest(0.3, axis=(0, G, 0)).tilt(0.3, to=(0, 0, G), frm=(0, G, 0))
+    tr.rest(2)
+    assert "picked_up" in tr.names() and "shaken" not in tr.names()
+
+
+def test_no_shake_within_a_second_of_pickup():
+    tr = Trace().rest(3).shake(2.0)  # shaken straight from rest: the first second is the pickup
+    names = tr.names()
+    assert names[:2] == ["picked_up", "shaken"]
+    pickup_t, shake_t = (next(t for n, t, _ in tr.derived if n == x) for x in ("picked_up", "shaken"))
+    assert shake_t - pickup_t >= 1.0
+
+
+def test_carrying_is_not_a_shake():
+    tr = Trace().rest(2).carry(6.0)
+    assert "shaken" not in tr.names()
+
+
+def test_landing_after_a_fall_is_not_a_shake():
+    tr = Trace().rest(3).fall(0.3)
+    tr.shake(0.5, amplitude=8.0, freq=6.0)  # bounces on the bed
+    tr.rest(2)
+    assert "freefall" in tr.names() and "shaken" not in tr.names()
+
+
+def test_shake_threshold_follows_calibrated_noise():
+    noisy = ReflexConfig()
+    noisy.apply_calibration({"gravity": G, "accel_std": 0.4, "gyro_mean": 0.01})
+    assert noisy.shake_amp_now == pytest.approx(8.0)  # 20 x noise beats the 4.0 floor
+    assert "shaken" not in Trace(ReflexEngine(noisy)).rest(2).shake(1.0, amplitude=6.0).names()
+    assert "shaken" in Trace().rest(2).shake(1.0, amplitude=6.0).names()
 
 
 def test_shake_cooldown():
@@ -159,7 +227,7 @@ def test_dark_cooldown():
 
 @pytest.mark.parametrize("axis, state", [
     ((0, 0, G), "face_up"), ((0, 0, -G), "face_down"), ((0, G, 0), "upright"),
-    ((0, -G, 0), "upside_down"), ((G, 0, 0), "on_side"), ((-G, 0, 0), "on_side"),
+    ((0, -G, 0), "upside_down"), ((G, 0, 0), "landscape_left"), ((-G, 0, 0), "landscape_right"),
     ((0, G * 0.7, G * 0.7), "tilted"),
 ])
 def test_orientation_states(axis, state):

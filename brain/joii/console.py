@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -51,7 +52,10 @@ Console:
   sensors                     one-line live summary: motion, lux, heading, orientation
   calibrate [seconds]         record the phone lying still as the stillness baseline (default 3 s)
   reflexes on|off             turn reflex face reactions on or off (events are still printed)
-  camera                      camera stream status (connected, resolution, fps)
+  camera                      camera stream status (connected, resolution, fps, rotation)
+  record <label> [seconds]    record raw motion and light to logs/traces/ (default 4 s, after a
+                              3 s countdown with the phone still), e.g. record pickup
+  replay <file|label|all>     run a recorded trace through the reflexes and list the events
   help                        this text
   quit                        stop the hub (Ctrl+C works too)
 Up/down arrows: history. Tab: complete commands and emotions."""
@@ -63,7 +67,9 @@ COMMAND_CAPS = {
 }
 
 CONSOLE_COMMANDS = ("face", "blink", "look", "say", "vibrate", "sleep", "wake", "send",
-                    "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "help", "quit")
+                    "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "record", "replay", "help", "quit")
+# Labels suggested after `record` (any label works).
+TRACE_LABELS = ("still", "pickup", "putdown", "carry", "shake", "gentle_shake", "tap_table", "drop_on_bed")
 # Protocol command names offered after `send` (move and arm are reserved for the ESP32 body).
 SEND_NAMES = ("face", "blink", "look", "say", "vibrate", "sleep", "wake", "move", "arm")
 
@@ -84,7 +90,7 @@ class Send:
 class Local:
     """A console-only action: help, clients, phone, sensors, calibrate, reflexes, camera or quit."""
     action: str
-    arg: Any = None  # calibrate: seconds; reflexes: True/False
+    arg: Any = None  # calibrate: seconds; reflexes: True/False; record: (label, seconds); replay: target
 
 
 def _number(token: str, what: str) -> float:
@@ -166,6 +172,21 @@ def parse_command(line: str) -> Send | Local | None:
         if len(args) != 1 or args[0].lower() not in ("on", "off"):
             raise ParseError("usage: reflexes on|off")
         return Local("reflexes", args[0].lower() == "on")
+    if cmd == "record":
+        if not 1 <= len(args) <= 2:
+            raise ParseError("usage: record <label> [seconds], e.g. record pickup 4")
+        label = args[0].lower()
+        if not re.match(r"^[a-z0-9][a-z0-9_-]{0,39}$", label):
+            raise ParseError("a label is letters, digits, _ or - (up to 40), e.g. gentle_shake")
+        seconds = _number(args[1], "seconds") if len(args) > 1 else 4.0
+        if not 1 <= seconds <= 60:
+            raise ParseError("record takes 1 to 60 seconds")
+        return Local("record", (label, seconds))
+    if cmd == "replay":
+        target = rest.strip()
+        if not target:
+            raise ParseError("usage: replay <file|label|all>, e.g. replay pickup")
+        return Local("replay", target)
     if cmd in ("quit", "exit"):
         return Local("quit")
 
@@ -265,6 +286,10 @@ class CommandCompleter(Completer):
             options = SEND_NAMES
         elif words[0].lower() == "reflexes" and index == 1:
             options = ("on", "off")
+        elif words[0].lower() == "record" and index == 1:
+            options = TRACE_LABELS
+        elif words[0].lower() == "replay" and index == 1:
+            options = ("all", *TRACE_LABELS)
         else:
             return
         prefix = current.lower()
@@ -277,7 +302,8 @@ class CommandCompleter(Completer):
 
 class Console:
     """`app` provides the console-only commands: async phone() and calibrate(seconds) -> str,
-    sensors() -> str, set_reflexes(on) -> str, camera_status() -> str (joii.app.Brain)."""
+    sensors() -> str, set_reflexes(on) -> str, camera_status() -> str, async record(label, seconds)
+    -> str and replay(target) -> str (joii.app.Brain)."""
 
     def __init__(self, hub: Hub, *, app: Any = None,
                  write: Callable[[str], None] | None = None, show_streams: bool = False,
@@ -343,6 +369,10 @@ class Console:
                 self.print(self.app.set_reflexes(action.arg))
             elif action.action == "camera":
                 self.print(self.app.camera_status())
+            elif action.action == "record":
+                self.print(await self.app.record(*action.arg))
+            elif action.action == "replay":
+                self.print(self.app.replay(action.arg))
             return True
         sent = await self.hub.send_command(action.name, action.data, action.cap)
         if sent:

@@ -4,6 +4,35 @@ A running log of every work session, newest first. Updated at the end of each se
 
 ---
 
+## 2026-12-02 (session 6): Real-phone fixes: shake as oscillation, traces, camera rotation, repeated taps
+
+**Done**
+- The user tested milestone 3 on the phone. Shake fired on ordinary pickups (calibration couldn't help: it only measures the phone at rest), the camera preview was landscape with the phone upright, and one click sometimes gave 2 to 4 taps.
+- Traces: `record <label> [seconds]` saves raw motion and light to `logs/traces/` after a 3 s still countdown and lists the reflex events it would produce. `replay <file|label|all>` runs traces through the reflexes (also offline: `python -m joii.traces`). New module `traces.py`. `tests/test_real_traces.py` holds the expected events per label and is skipped until real traces are copied to `brain/tests/fixtures/traces/`.
+- Shake redesigned as oscillation: the acceleration is high-passed (a 0.3 s running average per axis is the gravity estimate). A reversal is a swing from beyond +4 m/s^2 to beyond -4 (or 20x the calibrated noise) on one axis. 4 reversals within 0.8 s = shaken; none within 1 s after picked_up or freefall. Event data: reversals, axis, peak, gyro peak.
+- Checked against the 138 raw windows the hub logged during the user's test (receive-time stamps): the new rule fires on none of the 18 windows the old rule called a shake, and real pickups reach at most 2 reversals even at half the amplitude. These windows have no ground truth; the labelled traces will.
+- Motion timing: over Wi-Fi about 65% of readings arrive under 5 ms apart (bursts of 3 or 4). Motion `ts` now comes from SensorServer's own per-reading timestamp, mapped onto the PC clock with the smallest latency seen.
+- Camera rotation: orientation now has `landscape_left`/`landscape_right` instead of `on_side`. The hub reports the clockwise rotation in `/camera.json` (upright 90, landscape_left 0, upside_down 270, landscape_right 180; lying flat keeps the last). The preview turns the picture with CSS and the box takes the rotated shape; the detection overlay stays upright. `CAMERA_ROTATE` (0/90/180/270/auto, default auto) overrides it: CLI `--camera-rotate` > environment > `.env`. Checked in headless Edge with a fake DroidCam serving a real JPEG.
+- Repeated taps: in the logs, the extras were separate press/release pairs 175 to 185 ms apart at the very same pixel; the page only reports a tap on `pointerup` and has no `click` handler. One real mouse click in headless Edge gave exactly one tap. So the repeats come from the input (a chattering button or a fast double-click). Fix: taps on the same spot within 400 ms of the previous one are merged. First JS tests: `face/tests/gestures.test.mjs` (`node --test`, no packages).
+- Spec v0.5 (local): shake, traces, motion timing, orientation states, camera rotation (milestone 4 rotates frames in OpenCV before detection), repeated taps. README: new commands, camera rotation, dependencies, SensorServer Stop/Start and "Listen on 0.0.0.0".
+- 194 Python tests pass (1 skipped until real traces exist), 5 JS tests pass.
+
+**Commits**
+- The commit that adds this entry ("Reflex tuning tools, shake as oscillation, camera rotation, tap merge").
+
+**Decisions**
+- 4 reversals in 0.8 s rather than 3: walking with the phone gives a bounce at about 2 Hz (a reversal every 0.25 s), so 3 could fire while carrying. To be tuned on the `carry` and `shake` traces.
+- Gyro is reported as evidence in the shaken event, not used as a trigger, until the traces show whether it helps.
+- The camera rotation for upright (90) assumes the back camera with Android's usual sensor mounting; if the preview turns the wrong way, CAMERA_ROTATE fixes it and the table gets corrected.
+- Merged taps: the protocol has no double tap, so nothing is lost.
+
+**Open issues / next**
+- The user records the traces; then tune pickup, put_down and shake on them, copy samples into `brain/tests/fixtures/traces/`, and decide what `gentle_shake` should produce.
+- Check the camera rotation direction on the real phone.
+- Then milestone 4 (Eyes).
+
+---
+
 ## 2026-12-01 (session 5): Spec v0.4, phone fixes, camera preview, milestone 3 (sensors + reflexes)
 
 **Done**

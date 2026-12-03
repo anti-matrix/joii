@@ -107,3 +107,14 @@ def test_milestone3_console_commands():
                 "sensors now"):
         with pytest.raises(ParseError):
             parse_command(bad)
+
+
+def test_record_and_replay_commands():
+    assert parse_command("record pickup") == Local("record", ("pickup", 4.0))
+    assert parse_command("record Gentle_Shake 6") == Local("record", ("gentle_shake", 6.0))
+    assert parse_command("replay all") == Local("replay", "all")
+    assert parse_command("replay logs/traces/pickup-20261202-153012.jsonl") == \
+        Local("replay", "logs/traces/pickup-20261202-153012.jsonl")
+    for bad in ("record", "record pick up 4", "record ../x", "record shake 0", "record shake 61", "replay"):
+        with pytest.raises(ParseError):
+            parse_command(bad)

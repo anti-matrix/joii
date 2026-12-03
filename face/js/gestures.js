@@ -9,8 +9,27 @@
 // A three-finger tap is reserved for the dev panel and is not reported.
 // Pointer events make a mouse behave the same: click = tap, drag = stroke,
 // hold = long_press (left button only).
+//
+// Repeated taps on the same spot within TAP_MERGE_MS of each other are one tap.
+// Seen on the PC: one click arrived as 3 or 4 separate press/release pairs about
+// 180 ms apart at the very same pixel (a chattering mouse button or a fast
+// double-click; the page only ever reports a tap on pointerup). The protocol has
+// no double tap, so nothing is lost by merging them.
 
 const LONG_PRESS_MS = 500;
+export const TAP_MERGE_MS = 400;
+const TAP_MERGE_DIST = 0.02; // in 0..1 screen units
+
+// Returns accept(pos, tMs): false for a tap that repeats the previous one (same spot, too soon).
+// The window restarts with every tap, so a burst of repeats counts once.
+export function createTapFilter(mergeMs = TAP_MERGE_MS, dist = TAP_MERGE_DIST) {
+  let last = null;
+  return (pos, t) => {
+    const repeat = last !== null && t - last.t < mergeMs && Math.hypot(pos.x - last.x, pos.y - last.y) <= dist;
+    last = { t, x: pos.x, y: pos.y };
+    return !repeat;
+  };
+}
 const STROKE_EVERY_MS = 250;
 const SLOP = 0.04; // fraction of the shorter screen side
 
@@ -19,6 +38,7 @@ export function attachGestures(el, { onGesture, onThreeFinger, onAnyDown }) {
   let g = null; // the single-finger gesture in progress
   let multi = false; // a multi-finger touch is in progress: suppress everything until all lift
   let threeFired = false; // the three-finger callback already ran for this touch
+  const acceptTap = createTapFilter();
 
   const norm = (e) => {
     const r = el.getBoundingClientRect();
@@ -102,7 +122,7 @@ export function attachGestures(el, { onGesture, onThreeFinger, onAnyDown }) {
     const pos = norm(e);
     if (!g.held && !g.moved && e.type === 'pointerup') {
       clearTimeout(g.timer);
-      emit('tap', pos);
+      if (acceptTap(pos, performance.now())) emit('tap', pos);
       g = null;
       return;
     }

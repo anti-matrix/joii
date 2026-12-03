@@ -55,6 +55,30 @@ def test_motion_combines_accel_with_latest_gyro():
     assert msg["data"] == {"ax": -0.0192, "ay": 9.2225, "az": 3.5841, "gx": -0.0006, "gy": -0.0012, "gz": 0.0}
 
 
+def test_motion_spaced_by_phone_timestamps_when_readings_arrive_in_bursts():
+    # Over Wi-Fi, 4 readings 20 ms apart on the phone arrive within 2 ms, then a gap.
+    conv = SensorConverter()
+    boot_ns = 5_000_000_000_000
+    ts = []
+    for burst in range(3):
+        for i in range(4):
+            k = burst * 4 + i
+            phone_ns = boot_ns + k * 20_000_000
+            now = 1_000_000 + 80 * burst + 70 + i  # arrival: 70-150 ms after the first reading
+            msg = conv.feed({"type": ACCEL, "values": [0, 0, 9.8], "timestamp": phone_ns}, now)
+            ts.append(msg[0]["ts"])
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    # The first burst is squeezed while the mapping learns the smallest latency; then exact.
+    assert all(18 <= g <= 22 for g in gaps[3:]), gaps
+    assert all(g >= 0 for g in gaps)
+    assert ts[-1] <= 1_000_000 + 80 * 2 + 70 + 3  # never ahead of the PC clock
+
+
+def test_motion_without_phone_timestamp_uses_receive_time():
+    conv = SensorConverter()
+    assert conv.feed({"type": ACCEL, "values": [0, 0, 9.8]}, 1234)[0]["ts"] == 1234
+
+
 def test_tick_sends_light_and_heading_at_the_slow_rate():
     c = SensorConverter()
     assert c.tick(0) == []  # nothing known yet

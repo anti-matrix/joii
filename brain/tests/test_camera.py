@@ -251,3 +251,23 @@ def test_hub_without_camera():
 
     status, code = run(scenario())
     assert status["state"] == "off" and code == 503
+
+
+def test_rotation_follows_the_phone_orientation():
+    cam = CameraProxy("127.0.0.1")
+    assert cam.rotation == 90  # before any orientation: assume upright
+    for state, degrees in (("landscape_left", 0), ("upside_down", 270), ("landscape_right", 180),
+                           ("upright", 90)):
+        cam.set_orientation(state)
+        assert cam.rotation == degrees and cam.status()["rotate"] == degrees
+    cam.set_orientation("face_up")  # lying flat: gravity doesn't say, keep the last rotation
+    assert cam.rotation == 90 and cam.status()["orientation"] == "face_up"
+    assert "auto" in cam.rotation_text()
+
+
+def test_fixed_rotation_overrides_orientation():
+    cam = CameraProxy("127.0.0.1", rotate=180)
+    cam.set_orientation("upright")
+    assert cam.rotation == 180
+    assert cam.status()["rotate_mode"] == "fixed"
+    assert "CAMERA_ROTATE" in cam.rotation_text()

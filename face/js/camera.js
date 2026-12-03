@@ -3,8 +3,14 @@
 // Shows the hub's re-stream of the phone camera (/camera.mjpg). The browser never
 // connects to the phone itself: DroidCam's free version allows a single viewer,
 // and that viewer is the hub. Off by default (an open stream costs CPU on both ends).
-// Status (state, resolution, fps) comes from /camera.json once a second. While the
-// camera is offline the preview says so, and it recovers by itself.
+// Status (state, resolution, fps, rotation) comes from /camera.json once a second.
+// While the camera is offline the preview says so, and it recovers by itself.
+//
+// Rotation: DroidCam sends frames in the camera sensor's orientation (landscape).
+// The hub says how far to turn them clockwise ("rotate", from the phone's
+// orientation or the CAMERA_ROTATE setting); the picture is turned with a CSS
+// transform and the box takes the rotated shape. The overlay stays upright, matching
+// milestone 4, whose vision rotates the frames the same way before detecting.
 //
 // Milestone 4 draws detection boxes on the overlay canvas with drawDetections().
 
@@ -14,6 +20,7 @@ const RETRY_MS = 2000;
 export function createCameraPreview() {
   const $ = (id) => document.getElementById(id);
   const box = $('camera-box');
+  const frame = $('camera-frame');
   const img = $('camera-img');
   const overlay = $('camera-overlay');
   const offline = $('camera-offline');
@@ -24,6 +31,24 @@ export function createCameraPreview() {
   let pollTimer = null;
   let retryTimer = null;
   let streaming = false;
+  let shown = ''; // the rotation and size currently applied
+
+  // deg: clockwise 0/90/180/270; w, h: the camera's frame size (landscape until known).
+  function applyRotation(deg, w, h) {
+    const iw = w || 4;
+    const ih = h || 3;
+    const key = `${deg}:${iw}x${ih}`;
+    if (key === shown) return;
+    shown = key;
+    const sideways = deg === 90 || deg === 270;
+    const [bw, bh] = sideways ? [ih, iw] : [iw, ih]; // the box takes the rotated shape
+    box.style.aspectRatio = `${bw} / ${bh}`;
+    box.classList.toggle('portrait', bh > bw);
+    // The frame keeps the camera's shape: sideways, its width is the box's height and vice versa.
+    frame.style.width = sideways ? `${(iw / ih) * 100}%` : '100%';
+    frame.style.height = sideways ? `${(ih / iw) * 100}%` : '100%';
+    frame.style.setProperty('--camera-rotate', `${deg}deg`);
+  }
 
   function connectStream() {
     clearTimeout(retryTimer);
@@ -47,9 +72,11 @@ export function createCameraPreview() {
       info.textContent = '';
       return;
     }
+    applyRotation(Number(s.rotate) || 0, s.width, s.height);
     if (s.state === 'streaming') {
       const size = s.width ? `${s.width}x${s.height}` : '';
-      info.textContent = `${size} · ${s.fps.toFixed(1)} fps`;
+      const turn = s.rotate ? ` · turned ${s.rotate}°${s.rotate_mode === 'fixed' ? ' (fixed)' : ''}` : '';
+      info.textContent = `${size} · ${s.fps.toFixed(1)} fps${turn}`;
       offline.hidden = true;
       if (!streaming && !img.src.includes('camera.mjpg')) connectStream();
       streaming = true;
@@ -93,21 +120,23 @@ export function createCameraPreview() {
 
   // ---- overlay for milestone 4 -------------------------------------------------------
 
+  // The overlay covers the box, which has the upright picture's shape.
   function sizeOverlay() {
-    const r = img.getBoundingClientRect();
+    const w = box.clientWidth;
+    const h = box.clientHeight;
     const dpr = window.devicePixelRatio || 1;
-    overlay.width = Math.round(r.width * dpr);
-    overlay.height = Math.round(r.height * dpr);
+    overlay.width = Math.round(w * dpr);
+    overlay.height = Math.round(h * dpr);
     const ctx = overlay.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return { ctx, w: r.width, h: r.height };
+    return { ctx, w, h };
   }
 
   function clearDetections() {
     overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
   }
 
-  // boxes: [{x, y, w, h, label?}] in 0..1 of the image.
+  // boxes: [{x, y, w, h, label?}] in 0..1 of the upright (rotated) picture.
   function drawDetections(boxes = []) {
     const { ctx, w, h } = sizeOverlay();
     ctx.clearRect(0, 0, w, h);

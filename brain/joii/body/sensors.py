@@ -22,7 +22,11 @@ Its sensor list lives on a separate HTTP server (port 9090) that is usually
 off, so optional sensors are checked by trying a single-sensor connection.
 
 Timestamps: SensorServer's are nanoseconds since the phone booted, so protocol
-`ts` is the PC's receive time (ms since the epoch).
+`ts` is ms since the epoch on the PC clock. Over Wi-Fi the readings arrive in
+bursts (often 3 or 4 within a few ms, then a 50-100 ms gap), so motion samples
+are spaced by SensorServer's own per-reading timestamp (ns since the phone
+booted), mapped onto the PC clock with the smallest latency seen so far. Light,
+heading and proximity use the receive time.
 """
 
 from __future__ import annotations
@@ -95,6 +99,9 @@ def _message(kind: str, name: str, data: dict, ts: int) -> dict:
     return {"v": 1, "kind": kind, "name": name, "ts": ts, "src": SRC, "data": data}
 
 
+MAX_LAG_MS = 1000  # re-anchor the phone clock if samples seem this late
+
+
 class SensorConverter:
     """SensorServer readings in, protocol messages out. No I/O, time passed in."""
 
@@ -110,6 +117,27 @@ class SensorConverter:
         self.proximity_cm: float | None = None
         self.heading: float | None = None
         self.rejected = 0
+        self._offset: float | None = None  # PC ms minus phone ms, for the smallest latency seen
+        self._last_sensor_ms: float | None = None
+        self._last_motion_ts = 0
+
+    def motion_ts(self, reading: dict, now: int) -> int:
+        """The reading's phone timestamp on the PC clock (the receive time if it has none)."""
+        raw = reading.get("timestamp")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+            ts = now
+        else:
+            sensor_ms = raw / 1e6
+            if (self._offset is None or self._last_sensor_ms is None or sensor_ms < self._last_sensor_ms
+                    or now - (sensor_ms + self._offset) > MAX_LAG_MS):
+                self._offset = now - sensor_ms  # first reading, phone rebooted, or drifted too far
+            elif sensor_ms + self._offset > now:
+                self._offset = now - sensor_ms  # less latency than before: tighten the mapping
+            self._last_sensor_ms = sensor_ms
+            ts = round(sensor_ms + self._offset)
+        ts = max(ts, self._last_motion_ts)  # never backwards
+        self._last_motion_ts = ts
+        return ts
 
     def _lowpass(self, old, new):
         if old is None:
@@ -135,7 +163,7 @@ class SensorConverter:
             gx, gy, gz = self.gyro
             return [_message("stream", "motion", {
                 "ax": round(ax, 4), "ay": round(ay, 4), "az": round(az, 4),
-                "gx": round(gx, 4), "gy": round(gy, 4), "gz": round(gz, 4)}, now)]
+                "gx": round(gx, 4), "gy": round(gy, 4), "gz": round(gz, 4)}, self.motion_ts(reading, now))]
         if kind == GYRO:
             v = _vector(values, 3)
             if v is None:

@@ -17,6 +17,10 @@ from .config import HubSettings
 from .console import Console
 from .reflex import (ReflexConfig, ReflexEngine, ReflexRunner, calibration_from_samples, load_calibration,
                      save_calibration)
+from .traces import RECORDED, describe_replay, find_traces, read_trace, replay, replay_config, trace_path, \
+    write_trace
+
+COUNTDOWN_S = 3
 
 
 class Brain:
@@ -25,12 +29,13 @@ class Brain:
         self.no_console = no_console
         self.event_log = EventLog(settings.log_dir)
         self.bus = Bus()
-        self.camera = CameraProxy()
+        self.camera = CameraProxy(rotate=settings.camera_rotate)
         self.hub = Hub(settings.face_dir, self.event_log, bus=self.bus, camera=self.camera)
         self._sensors_component = None
         self.bridge = SensorBridge(self.bus, on_connect=self._sensors_up, on_disconnect=self._sensors_down)
 
         self.calibration_path = settings.data_dir / "calibration.json"
+        self.traces_dir = settings.log_dir / "traces"
         config = ReflexConfig()
         self.calibration = load_calibration(self.calibration_path)
         if self.calibration:
@@ -90,6 +95,8 @@ class Brain:
         sub = self.bus.subscribe(kinds={"derived"})
         try:
             async for event in sub:
+                if event.name == "orientation":
+                    self.camera.set_orientation(event.data.get("state"))
                 t = datetime.fromtimestamp(event.ts / 1000).strftime("%H:%M:%S")
                 data = " ".join(f"{k}={v}" for k, v in event.data.items() if v is not None)
                 self.console.print(f"[{t}] * {event.name}  {data}")
@@ -163,3 +170,56 @@ class Brain:
     def camera_status(self) -> str:
         s = self.camera.status()
         return f"camera: {self.camera.status_line()}  [frames {s['frames']}]"
+
+    # ---- traces ---------------------------------------------------------------------------
+
+    async def record(self, label: str, seconds: float = 4.0) -> str:
+        """Record motion and light: a countdown with the phone still, then `seconds` of the move."""
+        if self.bridge.state != "streaming":
+            return f"can't record: sensor bridge is {self.bridge.status_line()}"
+        sub = self.bus.subscribe(names=set(RECORDED), kinds={"stream"}, maxsize=100_000)
+        started = time.time()
+        try:
+            self.console.print(f"recording '{label}': keep the phone still for the countdown")
+            for n in range(COUNTDOWN_S, 0, -1):
+                self.console.print(f"  {n}...")
+                await asyncio.sleep(1)
+            go_ts = int(time.time() * 1000)
+            self.console.print(f"  GO: {label} now ({seconds:.0f} s)")
+            whole, rest = int(seconds), seconds - int(seconds)
+            for left in range(whole, 0, -1):
+                await asyncio.sleep(1)
+                if left > 1:
+                    self.console.print(f"  {left - 1}...")
+            await asyncio.sleep(rest + 0.2)  # the last readings still on their way
+            events = []
+            while sub.pending():
+                events.append(sub.get_nowait())
+        finally:
+            sub.close()
+        motion = sum(1 for e in events if e.name == "motion")
+        if motion < 10:
+            return f"recording failed: only {motion} motion samples arrived (is the sensor bridge streaming?)"
+        path = trace_path(self.traces_dir, label, started)
+        write_trace(path, {"label": label, "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started)),
+                           "go_ts": go_ts, "seconds": seconds, "countdown_s": COUNTDOWN_S,
+                           "calibration": self.calibration}, events)
+        light = len(events) - motion
+        dropped = f", {sub.dropped} dropped" if sub.dropped else ""
+        trace = read_trace(path)
+        return (f"  stop. saved {path} ({motion} motion, {light} light{dropped})\n"
+                + describe_replay(trace, replay(trace, replay_config(trace, self.calibration))))
+
+    def replay(self, target: str) -> str:
+        paths = find_traces(target, self.traces_dir)
+        if not paths:
+            return f"replay: no trace matches {target!r} in {self.traces_dir}"
+        out = []
+        for path in paths:
+            try:
+                trace = read_trace(path)
+            except (OSError, ValueError, KeyError) as err:
+                out.append(f"{path.name}: can't read it ({err})")
+                continue
+            out.append(describe_replay(trace, replay(trace, replay_config(trace, self.calibration))))
+        return "\n".join(out)
