@@ -20,7 +20,7 @@ EXPECTED = {
     "putdown": ({"picked_up", "put_down"}, {"shaken", "freefall"}),
     "carry": ({"picked_up"}, {"shaken", "freefall"}),
     "shake": ({"shaken"}, set()),
-    "gentle_shake": (set(), set()),  # to be decided from the recordings
+    "gentle_shake": ({"gentle_shake"}, {"shaken"}),
     "tap_table": (set(), {"picked_up", "shaken", "freefall", "put_down"}),
     "drop_on_bed": ({"freefall"}, {"shaken"}),
 }

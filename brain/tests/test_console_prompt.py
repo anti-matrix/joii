@@ -16,9 +16,9 @@ def complete(text):
 
 def test_complete_command_names():
     assert complete("") == ["face", "blink", "look", "say", "vibrate", "sleep", "wake", "send",
-                            "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "record", "replay",
-                            "help", "quit"]
-    assert complete("s") == ["say", "sleep", "send", "sensors"]
+                            "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "vision", "hearing",
+                            "mics", "snapshot", "record", "replay", "help", "quit"]
+    assert complete("s") == ["say", "sleep", "send", "sensors", "snapshot"]
     assert complete("PH") == ["phone"]
     assert complete("reflexes ") == ["on", "off"]
     assert complete("record gen") == ["gentle_shake"]

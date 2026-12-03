@@ -12,7 +12,9 @@ One aiohttp server on one port that
 - pings every connection so a dead one is noticed within a few seconds,
 - appends every message in and out to the daily JSONL event log,
 - publishes accepted body messages on the brain's internal event bus,
-- re-serves the phone camera as MJPEG at `/camera.mjpg` (status at `/camera.json`).
+- re-serves the phone camera as MJPEG at `/camera.mjpg` (status at `/camera.json`),
+- reports what vision and hearing perceive right now at `/senses.json` (for the dev
+  panel's detection overlay and audio meter; polled, so it never slows the senses).
 
 Library: aiohttp (milestone 3). Milestone 2 used `websockets` alone, which can only
 send complete HTTP responses; the camera needs an endless streaming response.
@@ -57,6 +59,7 @@ class Hub:
         on_event: EventCallback | None = None,
         bus: Bus | None = None,
         camera=None,  # body.camera.CameraProxy, optional
+        senses: Callable[[], dict] | None = None,  # () -> {"vision": {...}, "hearing": {...}}
         heartbeat: float = HEARTBEAT,
     ) -> None:
         self.face_dir = Path(face_dir).resolve()
@@ -64,6 +67,7 @@ class Hub:
         self.on_event = on_event
         self.bus = bus
         self.camera = camera
+        self.senses = senses
         self.heartbeat = heartbeat
         self.registry = CapabilityRegistry()
         self._sockets: dict[int, web.WebSocketResponse] = {}
@@ -80,6 +84,7 @@ class Hub:
         app.router.add_get(HUB_INFO_PATH, self._hub_info)
         app.router.add_get("/camera.mjpg", self._camera_stream)
         app.router.add_get("/camera.json", self._camera_status)
+        app.router.add_get("/senses.json", self._senses)
         app.router.add_get("/{tail:.*}", self._static)
         # handler_cancellation: a viewer that closes the camera preview is noticed at once,
         # even while no frames are flowing (so the hub can stop reading the phone's camera).
@@ -124,6 +129,10 @@ class Hub:
     async def _camera_status(self, request: web.Request) -> web.Response:
         status = self.camera.status() if self.camera else {"state": "off", "detail": "no camera"}
         return self._bytes_response(json.dumps(status).encode(), "application/json; charset=utf-8")
+
+    async def _senses(self, request: web.Request) -> web.Response:
+        senses = self.senses() if self.senses else {"vision": None, "hearing": None}
+        return self._bytes_response(json.dumps(senses).encode(), "application/json; charset=utf-8")
 
     async def _camera_stream(self, request: web.Request) -> web.StreamResponse:
         if self.camera is None:

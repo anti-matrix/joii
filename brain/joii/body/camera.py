@@ -1,23 +1,29 @@
-"""Camera proxy: read DroidCam's MJPEG stream once and re-serve it to any number of viewers.
+"""Camera proxy: read DroidCam's MJPEG stream once and share it with vision and any number of viewers.
 
 DroidCam's free version allows one viewer at a time, so nothing but this proxy
-ever connects to the phone's camera. For now the upstream connection runs only
-while someone watches (the dev panel's preview); milestone 4 makes it always on
-for vision.
+ever connects to the phone's camera. While the brain runs, the upstream stays
+on (`keep_on`: vision needs it); the dev panel's preview and vision both use the
+same frames.
 
 DroidCam's stream (verified on the M15): GET http://<phone>:4747/video returns
 `multipart/x-mixed-replace;boundary=--dcmjpeg`; each part has its own headers
 with `Content-Length`, then the JPEG bytes. Parts are read by length; if a part
 has no length, the JPEG end marker is used instead.
 
-States: off (no viewers), connecting, streaming, offline (with a reason; it keeps
-retrying while anyone watches and recovers by itself).
+States: off (not started), connecting, streaming, offline (with a reason; it keeps
+retrying and recovers by itself).
 
-Rotation: DroidCam sends frames in the camera sensor's native orientation
-(landscape). `rotation` is how far to turn a frame clockwise so it shows the
-world upright, from the phone's orientation (the reflexes' gravity-based state)
-or a fixed CAMERA_ROTATE setting. The preview rotates in the browser; milestone 4's
-vision must rotate the actual frames the same way before detection.
+Rotation and mirroring: DroidCam sends frames in the camera sensor's native
+orientation (landscape), never mirrored. `rotation` is how far to turn a frame
+clockwise so it shows the world upright, from the phone's orientation (the
+reflexes' gravity-based state) or a fixed CAMERA_ROTATE setting. The rotation
+depends on which camera DroidCam uses (CAMERA_FACING): the front camera's sensor
+is mounted the other way round (Android's usual sensor orientation is 270 for the
+front camera, 90 for the back one). Frames from the front camera are also
+mirrored after turning, so they look like a mirror: someone moving to their right
+moves right in the picture (and joii's eyes follow them the same way). The preview
+turns and mirrors in the browser (CSS); vision does the same to the actual frames
+(OpenCV) before detecting, so the detection boxes line up with the preview.
 """
 
 from __future__ import annotations
@@ -34,11 +40,25 @@ IDLE_STOP_S = 5.0  # keep the upstream this long after the last viewer leaves
 READ_TIMEOUT_S = 5.0
 MAX_FRAME = 8 * 1024 * 1024
 
-# Clockwise rotation for each phone orientation, for a back camera whose sensor is mounted
-# landscape with its top at the phone's right edge (Android's usual sensor orientation of 90).
-# face_up, face_down and tilted keep the last rotation: the gravity vector doesn't say.
-ORIENTATION_ROTATION = {"upright": 90, "landscape_left": 0, "upside_down": 270, "landscape_right": 180}
+# Clockwise rotation for each phone orientation. The sensor orientation (Android's
+# CameraInfo.orientation) is usually 90 for the back camera and 270 for the front one; with the
+# phone turned d degrees counter-clockwise from upright (landscape_left = 90), the back camera
+# needs (90 - d) and the front camera (270 + d). face_up, face_down and tilted keep the last
+# rotation: the gravity vector doesn't say.
+ORIENTATION_ROTATION = {
+    "back": {"upright": 90, "landscape_left": 0, "upside_down": 270, "landscape_right": 180},
+    "front": {"upright": 270, "landscape_left": 0, "upside_down": 90, "landscape_right": 180},
+}
 ROTATIONS = (0, 90, 180, 270)
+FACINGS = ("front", "back")
+
+
+def parse_facing(value: str | None) -> str:
+    """A CAMERA_FACING setting: front or back."""
+    text = str(value or "front").strip().lower()
+    if text not in FACINGS:
+        raise ValueError(f"CAMERA_FACING must be front or back, got {value!r}")
+    return text
 
 
 def parse_rotate(value: str | int | None) -> int | None:
@@ -114,11 +134,16 @@ async def read_mjpeg(reader: asyncio.StreamReader) -> AsyncIterator[bytes]:
 class CameraProxy:
     def __init__(self, host: str | None = None, port: int = DROIDCAM_PORT,
                  idle_stop_s: float = IDLE_STOP_S, retry_s: float = RETRY_S,
-                 clock: Callable[[], float] = time.monotonic, rotate: int | None = None) -> None:
+                 clock: Callable[[], float] = time.monotonic, rotate: int | None = None,
+                 facing: str = "front", keep_on: bool = False) -> None:
         self.host = host
         self.rotate_setting = rotate  # fixed rotation, or None for auto (from the orientation)
+        self.facing = parse_facing(facing)
+        self.keep_on = keep_on  # read the camera even with no viewers (vision); start() begins
+        self._started = False
         self.orientation: str | None = None
-        self._auto_rotation = 90  # until the orientation is known: the phone is usually upright
+        # until the orientation is known: the phone is usually upright
+        self._auto_rotation = ORIENTATION_ROTATION[self.facing]["upright"]
         self.port = port
         self.idle_stop_s = idle_stop_s
         self.retry_s = retry_s
@@ -140,24 +165,44 @@ class CameraProxy:
             if self._task:  # reconnect to the new address
                 self._task.cancel()
                 self._task = None
-            if self._viewers:
+            if self._viewers or self._wanted():
                 self._ensure_upstream()
 
-    # ---- rotation ----------------------------------------------------------------
+    def start(self) -> None:
+        """Always-on mode: read the camera from now on, viewers or not (needs keep_on)."""
+        self._started = True
+        if self.host:
+            self._ensure_upstream()
+
+    def _wanted(self) -> bool:
+        return self.keep_on and self._started
+
+    # ---- rotation and mirroring ---------------------------------------------------
 
     def set_orientation(self, state: str | None) -> None:
         self.orientation = state
-        if state in ORIENTATION_ROTATION:
-            self._auto_rotation = ORIENTATION_ROTATION[state]
+        table = ORIENTATION_ROTATION[self.facing]
+        if state in table:
+            self._auto_rotation = table[state]
 
     @property
     def rotation(self) -> int:
         return self.rotate_setting if self.rotate_setting is not None else self._auto_rotation
 
+    @property
+    def mirror(self) -> bool:
+        return self.facing == "front"
+
+    def transform(self) -> tuple[int, bool]:
+        """(clockwise rotation, mirror) that makes the current frames upright (and mirror-like)."""
+        return self.rotation, self.mirror
+
     def rotation_text(self) -> str:
+        mirror = ", mirrored" if self.mirror else ""
         if self.rotate_setting is not None:
-            return f"rotate {self.rotate_setting} (CAMERA_ROTATE)"
-        return f"rotate {self.rotation} (auto, phone {self.orientation or 'orientation unknown'})"
+            return f"{self.facing} camera, rotate {self.rotate_setting} (CAMERA_ROTATE){mirror}"
+        return (f"{self.facing} camera, rotate {self.rotation} "
+                f"(auto, phone {self.orientation or 'orientation unknown'}){mirror}")
 
     # ---- status ------------------------------------------------------------------
 
@@ -179,6 +224,8 @@ class CameraProxy:
             "viewers": self._viewers,
             "rotate": self.rotation,
             "rotate_mode": "fixed" if self.rotate_setting is not None else "auto",
+            "mirror": self.mirror,
+            "facing": self.facing,
             "orientation": self.orientation,
         }
 
@@ -186,10 +233,11 @@ class CameraProxy:
         s = self.status()
         if s["state"] == "streaming":
             res = f"{s['width']}x{s['height']}" if s["width"] else "size unknown"
-            return (f"streaming from {s['source']}: {res}, {s['fps']} fps, {s['viewers']} viewer(s), "
+            return (f"streaming from {s['source']}: {res}, {s['fps']} fps, {s['viewers']} preview viewer(s), "
                     f"{self.rotation_text()}")
         if s["state"] == "off":
-            return "off (starts when someone opens the preview)" + (f"; source {s['source']}" if s["source"] else "")
+            when = "not started yet" if self.keep_on else "starts when someone opens the preview"
+            return f"off ({when})" + (f"; source {s['source']}" if s["source"] else "")
         return f"{s['state']}: {s['detail']}" + (f" ({s['viewers']} viewer(s))" if s["viewers"] else "")
 
     # ---- viewers ------------------------------------------------------------------
@@ -209,6 +257,13 @@ class CameraProxy:
             if self._viewers == 0:
                 self._last_viewer_left = self.clock()
 
+    async def next_frame(self, after: int = 0) -> tuple[int, bytes]:
+        """The newest frame numbered above `after`, waiting for one if needed: (frame_no, jpeg).
+        Not a viewer: a slow reader (vision) just skips frames."""
+        while self.frame is None or self.frame_no <= after:
+            await self._frame_event.wait()
+        return self.frame_no, self.frame
+
     def _ensure_upstream(self) -> None:
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._upstream())
@@ -225,10 +280,13 @@ class CameraProxy:
     # ---- upstream -----------------------------------------------------------------
 
     def _idle(self) -> bool:
+        if self._wanted():
+            return False
         return self._viewers == 0 and self.clock() - self._last_viewer_left >= self.idle_stop_s
 
     async def _upstream(self) -> None:
-        """Read from DroidCam while anyone watches; retry every few seconds when it's offline."""
+        """Read from DroidCam while it's wanted (always-on, or anyone watches); retry every few
+        seconds when it's offline."""
         while not self._idle():
             if not self.host:
                 self.state, self.detail = "offline", "no phone address"
@@ -237,7 +295,7 @@ class CameraProxy:
                     await self._read_from(self.host)
                 except (OSError, CameraOffline, asyncio.TimeoutError, asyncio.IncompleteReadError,
                         asyncio.LimitOverrunError, ValueError) as err:
-                    self.state, self.detail = "offline", _reason(err)
+                    self.state, self.detail = "offline", _reason(err, self.port)
             if self._idle():
                 break
             await asyncio.sleep(self.retry_s)
@@ -279,9 +337,9 @@ class CameraProxy:
         event.set()
 
 
-def _reason(err: BaseException) -> str:
+def _reason(err: BaseException, port: int = DROIDCAM_PORT) -> str:
     if isinstance(err, ConnectionRefusedError):
-        return "DroidCam isn't running (port 4747 closed)"
+        return f"DroidCam isn't running (port {port} closed)"
     if isinstance(err, (asyncio.TimeoutError, TimeoutError)):
         return "no answer from the camera"
     if isinstance(err, CameraOffline):

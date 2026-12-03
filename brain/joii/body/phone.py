@@ -207,7 +207,8 @@ async def _close(writer: asyncio.StreamWriter) -> None:
 async def probe_droidcam(host: str, port: int = DROIDCAM_PORT, timeout: float = PROBE_TIMEOUT) -> Probe:
     conn = await _connect(host, port, timeout)
     if isinstance(conn, str):
-        hint = ("open DroidCam on the phone (it listens on 4747 while the app is open)"
+        hint = (f"open DroidCam on the phone (it listens on {port} while the app is open; "
+                "if DroidCam shows another port, set CAMERA_PORT)"
                 if conn == "closed" else None)
         return Probe("DroidCam", port, False, conn, hint)
     reader, writer = conn
@@ -222,7 +223,7 @@ async def probe_droidcam(host: str, port: int = DROIDCAM_PORT, timeout: float = 
     if line.startswith(b"HTTP/"):
         return Probe("DroidCam", port, True, "ok")
     return Probe("DroidCam", port, False, "not http",
-                 "port 4747 is open but did not answer like DroidCam: restart DroidCam on the phone")
+                 f"port {port} is open but did not answer like DroidCam: restart DroidCam on the phone")
 
 
 async def probe_sensorserver(host: str, port: int = SENSORSERVER_PORT, timeout: float = PROBE_TIMEOUT,
@@ -234,8 +235,9 @@ async def probe_sensorserver(host: str, port: int = SENSORSERVER_PORT, timeout: 
     if isinstance(conn, str):
         hint = None
         if conn == "closed":
-            hint = ("open SensorServer and press Start (port 8080); if it already shows this address, "
-                    "press Stop and Start again (it binds once, when started)")
+            hint = (f"open SensorServer and press Start (port {port}; if it shows another port, set "
+                    "SENSOR_PORT); if it already shows this address, press Stop and Start again "
+                    "(it binds once, when started)")
             if over_tether:
                 hint += ("; over the tether, also enable \"Listen on 0.0.0.0\" in its settings "
                          "(otherwise it only listens on Wi-Fi)")
@@ -250,19 +252,22 @@ async def probe_sensorserver(host: str, port: int = SENSORSERVER_PORT, timeout: 
     except (OSError, TimeoutError, asyncio.TimeoutError, InvalidHandshake, InvalidURI):
         pass
     return Probe("SensorServer", port, False, "not sensorserver",
-                 "port 8080 is open but did not answer like SensorServer: restart SensorServer")
+                 f"port {port} is open but did not answer like SensorServer: restart SensorServer")
 
 
-async def probe_host(host: str, over_tether: bool = False) -> list[Probe]:
+async def probe_host(host: str, over_tether: bool = False, camera_port: int = DROIDCAM_PORT,
+                     sensor_port: int = SENSORSERVER_PORT) -> list[Probe]:
     return list(await asyncio.gather(
-        probe_droidcam(host), probe_sensorserver(host, over_tether=over_tether)))
+        probe_droidcam(host, camera_port), probe_sensorserver(host, sensor_port, over_tether=over_tether)))
 
 
-async def check_phone(phone_host: str | None = None) -> PhoneStatus:
+async def check_phone(phone_host: str | None = None, camera_port: int = DROIDCAM_PORT,
+                      sensor_port: int = SENSORSERVER_PORT) -> PhoneStatus:
     """PHONE_HOST first; the USB tether gateway as fallback. Probes both apps on the chosen address."""
     notes: list[str] = []
+    ports = {"camera_port": camera_port, "sensor_port": sensor_port}
     if phone_host:
-        probes = await probe_host(phone_host)
+        probes = await probe_host(phone_host, **ports)
         if any(p.host_answered for p in probes):
             return PhoneStatus(Discovery(phone_host, "PHONE_HOST"), probes, notes, local_ip_towards(phone_host))
         notes.append(f"PHONE_HOST {phone_host} is not answering (is the phone on the home Wi-Fi?)")
@@ -274,7 +279,7 @@ async def check_phone(phone_host: str | None = None) -> PhoneStatus:
         else:
             notes.append(f"PHONE_HOST is not set, so using the USB tether fallback at {tether.phone_host}; "
                          f"for the home network, {SET_PHONE_HOST_HINT}")
-        probes = await probe_host(tether.phone_host, over_tether=True)
+        probes = await probe_host(tether.phone_host, over_tether=True, **ports)
         return PhoneStatus(tether, probes, notes, tether.pc_tether_ip)
 
     if phone_host:

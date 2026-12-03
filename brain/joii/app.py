@@ -1,4 +1,5 @@
-"""The brain process: hub, event bus, sensor bridge, reflexes, camera proxy and console, wired together."""
+"""The brain process: hub, event bus, sensor bridge, reflexes, camera, vision, hearing, attention
+and console, wired together."""
 
 from __future__ import annotations
 
@@ -7,11 +8,14 @@ import math
 import time
 from datetime import datetime
 
+from .attention import AttentionEngine, AttentionRunner
+from .body.audio import Hearing, describe_devices, input_devices
 from .body.camera import CameraProxy
 from .body.eventlog import EventLog
 from .body.hub import Hub, wait_forever
 from .body.phone import check_phone, format_status
-from .body.sensors import PORT as SENSORSERVER_PORT, SRC as SENSORS_SRC, SensorBridge
+from .body.sensors import SRC as SENSORS_SRC, SensorBridge
+from .body.vision import Vision
 from .bus import Bus
 from .config import HubSettings
 from .console import Console
@@ -29,10 +33,14 @@ class Brain:
         self.no_console = no_console
         self.event_log = EventLog(settings.log_dir)
         self.bus = Bus()
-        self.camera = CameraProxy(rotate=settings.camera_rotate)
-        self.hub = Hub(settings.face_dir, self.event_log, bus=self.bus, camera=self.camera)
+        # The hub is DroidCam's only reader, always on: vision and the preview share the frames.
+        self.camera = CameraProxy(rotate=settings.camera_rotate, facing=settings.camera_facing,
+                                  port=settings.camera_port, keep_on=True)
+        self.hub = Hub(settings.face_dir, self.event_log, bus=self.bus, camera=self.camera,
+                       senses=self.senses)
         self._sensors_component = None
-        self.bridge = SensorBridge(self.bus, on_connect=self._sensors_up, on_disconnect=self._sensors_down)
+        self.bridge = SensorBridge(self.bus, port=settings.sensor_port,
+                                   on_connect=self._sensors_up, on_disconnect=self._sensors_down)
 
         self.calibration_path = settings.data_dir / "calibration.json"
         self.traces_dir = settings.log_dir / "traces"
@@ -42,6 +50,12 @@ class Brain:
             config.apply_calibration(self.calibration)
         self.reflex_engine = ReflexEngine(config)
         self.reflexes = ReflexRunner(self.bus, self.reflex_engine, self.hub.send_command, self.hub.log)
+
+        self.attention = AttentionRunner(self.bus, AttentionEngine(), self.hub.send_command, self.hub.log)
+        self.vision = Vision(self.bus, self.camera, fps=settings.vision_fps, log_event=self.hub.log,
+                             on_frame=self.attention.on_frame)
+        self.hearing = Hearing(self.bus, device=settings.mic_device, log_event=self.hub.log)
+        self.snapshots_dir = settings.log_dir / "snapshots"
 
         self.console = Console(
             self.hub, app=self, show_streams=show_streams,
@@ -63,8 +77,14 @@ class Brain:
         cal = (f"calibrated {self.calibration['when']} (|a| at rest {self.calibration['gravity']} m/s^2)"
                if self.calibration else "not calibrated (type calibrate with the phone lying still)")
         print(f"reflexes: on, {cal}")
+        print(f"camera: {self.camera.rotation_text()}; vision target {self.settings.vision_fps:g} fps"
+              + (f"; NO FACE DETECTOR: {self.vision.detector_error}" if self.vision.detector_error else ""))
+        print("hearing: " + ("off (MIC_DEVICE=off)" if not self.hearing.enabled
+                             else f"mic {self.settings.mic_device or 'system default'} (type mics to list)"))
+        self.camera.start()
         self._tasks = [asyncio.create_task(t) for t in (
-            self.bridge.run(), self.reflexes.run(), self._print_derived())]
+            self.bridge.run(), self.reflexes.run(), self._print_derived(),
+            self.vision.run(), self.hearing.run(), self.attention.run())]
         print(await self.phone())
         print("Console disabled; Ctrl+C to stop." if self.no_console
               else "Type help for commands, phone to re-check the phone, quit or Ctrl+C to stop.")
@@ -84,7 +104,7 @@ class Brain:
 
     def _sensors_up(self, caps: list[str]) -> None:
         self._sensors_component = self.hub.attach_local(
-            f"{self.bridge.host}:{SENSORSERVER_PORT}", SENSORS_SRC, "phone", caps)
+            f"{self.bridge.host}:{self.bridge.port}", SENSORS_SRC, "phone", caps)
 
     def _sensors_down(self) -> None:
         if self._sensors_component is not None:
@@ -106,12 +126,15 @@ class Brain:
     # ---- console commands ---------------------------------------------------------------
 
     async def phone(self) -> str:
-        status = await check_phone(self.settings.phone_host)
+        s = self.settings
+        status = await check_phone(s.phone_host, camera_port=s.camera_port, sensor_port=s.sensor_port)
         host = status.discovery.phone_host
         self.bridge.set_host(host)
         self.camera.set_host(host)
         await asyncio.sleep(0)  # let the bridge pick up the address
         return (format_status(status, self.hub.port)
+                + f"\n  ports:        DroidCam {s.camera_port} (CAMERA_PORT), "
+                  f"SensorServer {s.sensor_port} (SENSOR_PORT)"
                 + f"\n  sensor bridge: {self.bridge.status_line()}"
                 + f"\n  camera:       {self.camera.status_line()}")
 
@@ -165,11 +188,43 @@ class Brain:
 
     def set_reflexes(self, on: bool) -> str:
         self.reflexes.set_reactions(on)
-        return f"reflex reactions {'on' if on else 'off'} (derived events are still detected and printed)"
+        self.attention.reactions_on = on
+        return (f"reflex reactions {'on' if on else 'off'}, eyes follow included "
+                "(derived events are still detected and printed)")
 
     def camera_status(self) -> str:
         s = self.camera.status()
         return f"camera: {self.camera.status_line()}  [frames {s['frames']}]"
+
+    # ---- senses -----------------------------------------------------------------------------
+
+    def senses(self) -> dict:
+        """What vision and hearing perceive right now (the hub serves it at /senses.json)."""
+        return {"vision": self.vision.status(), "hearing": self.hearing.status()}
+
+    def vision_status(self) -> str:
+        line = self.vision.status_line()
+        faces = self.vision.status()["faces"]
+        if faces:
+            line += "\n  " + "  ".join(f"face at x={f['x'] + f['w'] / 2:.2f} y={f['y'] + f['h'] / 2:.2f} "
+                                         f"size {f['w']:.2f} (score {f['score']:.2f})" for f in faces)
+        return line
+
+    def hearing_status(self) -> str:
+        return self.hearing.status_line()
+
+    def mics(self) -> str:
+        try:
+            devices = input_devices()
+        except OSError as err:
+            return f"mics: can't list audio devices ({err})"
+        return describe_devices(devices, self.hearing.device if self.hearing.state == "listening" else None)
+
+    def snapshot(self) -> str:
+        path = self.vision.snapshot(self.snapshots_dir)
+        if path is None:
+            return "snapshot: no frame yet (is the camera streaming? type camera)"
+        return f"snapshot saved: {path} (upright, as vision sees it)"
 
     # ---- traces ---------------------------------------------------------------------------
 

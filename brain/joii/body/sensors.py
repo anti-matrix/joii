@@ -293,7 +293,7 @@ class SensorBridge:
                 reason = ("SensorServer was stopped" if code == CLOSE_SERVER_STOPPED
                           else f"connection closed ({code})")
             except (OSError, TimeoutError, asyncio.TimeoutError, InvalidHandshake, InvalidURI) as err:
-                reason = _short_reason(err)
+                reason = _short_reason(err, self.port)
             finally:
                 if self.state == "streaming" and self.on_disconnect:
                     self.on_disconnect()
@@ -359,9 +359,9 @@ class SensorBridge:
             self.bus.publish(BusEvent.from_message(msg))
 
 
-def _short_reason(err: BaseException) -> str:
+def _short_reason(err: BaseException, port: int = PORT) -> str:
     if isinstance(err, ConnectionRefusedError):
-        return "port 8080 closed: is SensorServer started?"
+        return f"port {port} closed: is SensorServer started?"
     if isinstance(err, (TimeoutError, asyncio.TimeoutError)):
         return "no answer from the phone"
     return f"{type(err).__name__}: {err}"[:120]

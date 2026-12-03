@@ -7,7 +7,7 @@ from pathlib import Path
 import aiohttp
 import pytest
 
-from joii.body.camera import CameraProxy, jpeg_size, read_mjpeg
+from joii.body.camera import CameraProxy, jpeg_size, parse_facing, read_mjpeg
 from joii.body.hub import Hub
 
 FACE_DIR = Path(__file__).resolve().parents[2] / "face"
@@ -253,9 +253,9 @@ def test_hub_without_camera():
     assert status["state"] == "off" and code == 503
 
 
-def test_rotation_follows_the_phone_orientation():
-    cam = CameraProxy("127.0.0.1")
-    assert cam.rotation == 90  # before any orientation: assume upright
+def test_back_camera_rotation_follows_the_phone_orientation():
+    cam = CameraProxy("127.0.0.1", facing="back")
+    assert cam.rotation == 90 and not cam.mirror  # before any orientation: assume upright
     for state, degrees in (("landscape_left", 0), ("upside_down", 270), ("landscape_right", 180),
                            ("upright", 90)):
         cam.set_orientation(state)
@@ -265,9 +265,46 @@ def test_rotation_follows_the_phone_orientation():
     assert "auto" in cam.rotation_text()
 
 
+def test_front_camera_turns_the_other_way_and_mirrors():
+    cam = CameraProxy("127.0.0.1")  # front is the default
+    assert cam.facing == "front" and cam.mirror and cam.status()["mirror"] is True
+    assert cam.rotation == 270  # upright, before any orientation
+    for state, degrees in (("landscape_left", 0), ("upside_down", 90), ("landscape_right", 180),
+                           ("upright", 270)):
+        cam.set_orientation(state)
+        assert cam.transform() == (degrees, True)
+    assert "front camera" in cam.rotation_text() and "mirrored" in cam.rotation_text()
+
+
 def test_fixed_rotation_overrides_orientation():
     cam = CameraProxy("127.0.0.1", rotate=180)
     cam.set_orientation("upright")
     assert cam.rotation == 180
     assert cam.status()["rotate_mode"] == "fixed"
     assert "CAMERA_ROTATE" in cam.rotation_text()
+
+
+def test_parse_facing():
+    assert parse_facing(" Back ") == "back" and parse_facing(None) == "front"
+    with pytest.raises(ValueError, match="CAMERA_FACING"):
+        parse_facing("side")
+
+
+def test_always_on_reads_without_viewers():
+    async def scenario():
+        cam_srv = FakeDroidCam()
+        port = await cam_srv.start()
+        cam = CameraProxy("127.0.0.1", port=port, retry_s=0.1, idle_stop_s=0.0, keep_on=True)
+        assert cam.state == "off" and "not started" in cam.status_line()
+        cam.start()
+        try:
+            no, frame = await asyncio.wait_for(cam.next_frame(), 3)
+            no2, _ = await asyncio.wait_for(cam.next_frame(no), 3)
+            await asyncio.sleep(0.3)  # no viewers, yet it keeps reading
+            return no, no2, frame[:2], cam.state, cam.status()["viewers"]
+        finally:
+            await cam.close()
+            await cam_srv.stop()
+
+    no, no2, head, state, viewers = run(scenario())
+    assert no2 > no >= 1 and head == bytes([0xFF, 0xD8]) and state == "streaming" and viewers == 0

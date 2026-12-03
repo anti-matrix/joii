@@ -120,6 +120,30 @@ def test_gentle_handling_is_not_a_shake():
     assert "shaken" not in tr.names()
 
 
+def test_gentle_shake_is_its_own_event():
+    tr = Trace().rest(2).shake(2.0, amplitude=2.5, freq=4.0).rest(2)
+    names = tr.names()
+    assert "gentle_shake" in names and "shaken" not in names
+    data = next(d for n, _, d in tr.derived if n == "gentle_shake")
+    assert data["reversals"] >= 5 and 1.5 < data["peak"] < 4.0
+
+
+def test_a_hard_shake_is_not_gentle():
+    tr = Trace().rest(2).shake(1.5).rest(2)
+    assert "shaken" in tr.names() and "gentle_shake" not in tr.names()
+
+
+def test_carrying_is_not_a_gentle_shake():
+    tr = Trace().rest(2).carry(6.0)
+    assert "gentle_shake" not in tr.names()
+
+
+def test_gentle_shake_reaction_is_playful_then_calm():
+    now, later = REACTIONS["gentle_shake"]
+    assert now[0][1]["blend"].keys() == {"happy", "curious"}
+    assert later and later[1][0][1]["blend"] == {"neutral": 1.0}
+
+
 def test_shake_is_oscillation_not_magnitude():
     # One hard jolt each way is two reversals at most: not a shake.
     tr = Trace().rest(2)

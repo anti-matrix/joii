@@ -8,11 +8,12 @@
 //
 // Rotation: DroidCam sends frames in the camera sensor's orientation (landscape).
 // The hub says how far to turn them clockwise ("rotate", from the phone's
-// orientation or the CAMERA_ROTATE setting); the picture is turned with a CSS
-// transform and the box takes the rotated shape. The overlay stays upright, matching
-// milestone 4, whose vision rotates the frames the same way before detecting.
+// orientation or the CAMERA_ROTATE setting) and whether to mirror them ("mirror",
+// the front camera); the picture is turned, then mirrored, with a CSS transform and
+// the box takes the rotated shape. The overlay stays upright: vision turns and
+// mirrors the frames the same way before detecting, so its boxes line up.
 //
-// Milestone 4 draws detection boxes on the overlay canvas with drawDetections().
+// senses.js draws the face boxes and the motion region with drawDetections().
 
 const POLL_MS = 1000;
 const RETRY_MS = 2000;
@@ -33,11 +34,12 @@ export function createCameraPreview() {
   let streaming = false;
   let shown = ''; // the rotation and size currently applied
 
-  // deg: clockwise 0/90/180/270; w, h: the camera's frame size (landscape until known).
-  function applyRotation(deg, w, h) {
+  // deg: clockwise 0/90/180/270; w, h: the camera's frame size (landscape until known);
+  // mirror: flip left-right after turning (the front camera).
+  function applyRotation(deg, w, h, mirror) {
     const iw = w || 4;
     const ih = h || 3;
-    const key = `${deg}:${iw}x${ih}`;
+    const key = `${deg}:${iw}x${ih}:${mirror}`;
     if (key === shown) return;
     shown = key;
     const sideways = deg === 90 || deg === 270;
@@ -48,6 +50,7 @@ export function createCameraPreview() {
     frame.style.width = sideways ? `${(iw / ih) * 100}%` : '100%';
     frame.style.height = sideways ? `${(ih / iw) * 100}%` : '100%';
     frame.style.setProperty('--camera-rotate', `${deg}deg`);
+    frame.style.setProperty('--camera-mirror', mirror ? '-1' : '1');
   }
 
   function connectStream() {
@@ -72,11 +75,12 @@ export function createCameraPreview() {
       info.textContent = '';
       return;
     }
-    applyRotation(Number(s.rotate) || 0, s.width, s.height);
+    applyRotation(Number(s.rotate) || 0, s.width, s.height, Boolean(s.mirror));
     if (s.state === 'streaming') {
       const size = s.width ? `${s.width}x${s.height}` : '';
       const turn = s.rotate ? ` · turned ${s.rotate}°${s.rotate_mode === 'fixed' ? ' (fixed)' : ''}` : '';
-      info.textContent = `${size} · ${s.fps.toFixed(1)} fps${turn}`;
+      const facing = s.facing ? ` · ${s.facing}${s.mirror ? ', mirrored' : ''}` : '';
+      info.textContent = `${size} · ${s.fps.toFixed(1)} fps${turn}${facing}`;
       offline.hidden = true;
       if (!streaming && !img.src.includes('camera.mjpg')) connectStream();
       streaming = true;
@@ -118,7 +122,7 @@ export function createCameraPreview() {
   button.addEventListener('click', () => setOn(!on));
   setOn(false);
 
-  // ---- overlay for milestone 4 -------------------------------------------------------
+  // ---- overlay: what vision sees ------------------------------------------------------
 
   // The overlay covers the box, which has the upright picture's shape.
   function sizeOverlay() {
@@ -136,19 +140,34 @@ export function createCameraPreview() {
     overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
   }
 
-  // boxes: [{x, y, w, h, label?}] in 0..1 of the upright (rotated) picture.
-  function drawDetections(boxes = []) {
+  // boxes: [{x, y, w, h, label?}] in 0..1 of the upright (turned and mirrored) picture;
+  // motion: {x, y, w, h} or null, drawn dashed; text: a corner label (the vision fps).
+  function drawDetections(boxes = [], motion = null, text = '') {
+    if (!on || box.hidden) return;
     const { ctx, w, h } = sizeOverlay();
     ctx.clearRect(0, 0, w, h);
+    ctx.font = '11px system-ui, sans-serif';
+    if (motion) {
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#e3b35a';
+      ctx.strokeRect(motion.x * w, motion.y * h, motion.w * w, motion.h * h);
+      ctx.setLineDash([]);
+    }
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#6ad49a';
     ctx.fillStyle = '#6ad49a';
-    ctx.font = '11px system-ui, sans-serif';
     for (const b of boxes) {
       ctx.strokeRect(b.x * w, b.y * h, b.w * w, b.h * h);
       if (b.label) ctx.fillText(b.label, b.x * w + 3, b.y * h + 12);
     }
+    if (text) {
+      ctx.fillStyle = 'rgba(5, 6, 10, 0.6)';
+      ctx.fillRect(4, h - 20, ctx.measureText(text).width + 8, 16);
+      ctx.fillStyle = '#e8ebf3';
+      ctx.fillText(text, 8, h - 8);
+    }
   }
 
-  return { setOn, drawDetections, clearDetections };
+  return { setOn, drawDetections, clearDetections, isOn: () => on };
 }

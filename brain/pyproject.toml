@@ -8,6 +8,10 @@ dependencies = [
     "aiohttp>=3.10",  # hub: static files, WebSocket and the streaming camera response
     "websockets>=14",  # WebSocket client for SensorServer (and the phone probe)
     "prompt_toolkit>=3.0.43",  # console: events print above the input line, history, completion
+    "opencv-python>=4.8",  # vision: JPEG decoding, rotation, motion, YuNet face detection (cv2.FaceDetectorYN)
+    "numpy>=1.26",  # vision frames and audio samples
+    "sounddevice>=0.4.6",  # hearing: the PC microphone (PortAudio)
+    "webrtcvad-wheels>=2.0.14",  # hearing: voice activity detection (WebRTC's VAD, prebuilt wheels)
 ]
 
 [project.optional-dependencies]
@@ -19,6 +23,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["joii*"]
+
+[tool.setuptools.package-data]
+joii = ["models/*.onnx", "models/LICENSE-*"]  # YuNet face model (MIT, opencv_zoo)
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

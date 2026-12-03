@@ -6,6 +6,7 @@ import { attachGestures } from './gestures.js';
 import * as phone from './phone.js';
 import { createDevPanel } from './devpanel.js';
 import { createCameraPreview } from './camera.js';
+import { createSensesView } from './senses.js';
 
 const STORAGE_KEY = 'joii.brainUrl';
 const DEFAULT_TRANSITION = 400;
@@ -212,7 +213,8 @@ function getStatusText() {
 }
 
 const dev = createDevPanel({ runLocal, getStatusText, openSettings });
-createCameraPreview();
+const camera = createCameraPreview();
+createSensesView(camera);
 corner.addEventListener('click', () => dev.toggle());
 
 // ---- start ----------------------------------------------------------------------------

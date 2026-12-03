@@ -4,6 +4,50 @@ A running log of every work session, newest first. Updated at the end of each se
 
 ---
 
+## Pending
+
+- Record the calibration traces (8 labels × 3, as listed in the milestone 3 session) when a recalibration is needed; then tune on them, commit a sample as fixtures and make test_real_traces.py pass. gentle_shake becomes its own reflex event (playful nudge, curious/playful face), separate from shaken (scared). (The event exists since session 7 with provisional thresholds; only the tuning waits for the recordings.)
+
+---
+
+## 2026-12-03 (session 7): Milestone 4a (eyes: detection and tracking) and raw hearing
+
+**Done**
+- Task 0: a Pending section (above). New reflex `gentle_shake`: the shake detector's swing counting became a reusable `SwingCounter`, run at the shaken amplitude and at a gentle one (5 reversals within 1 s, swings beyond 1.5 m/s^2 and all below the shaken amplitude; not within 1.5 s after a shake). Reaction: happy 0.6 + curious 0.4, back to neutral after 2 s. `test_real_traces.py` now expects `gentle_shake` (and no `shaken`) for that label.
+- Ports: `--camera-port` / `CAMERA_PORT` (4747) and `--sensor-port` / `SENSOR_PORT` (8080), used by the probes, the camera proxy and the sensor bridge; the hints and the startup status name the ports in use.
+- Camera: `CAMERA_FACING` (front/back, default front). The front camera's rotation table (upright 270, landscape_left 0, upside_down 90, landscape_right 180) and mirroring after turning, in the preview (CSS) and in vision (OpenCV). The hub is DroidCam's only reader and keeps it always on; vision takes frames with `next_frame()`, skipping when behind.
+- Vision (`body/vision.py`): decode at half size, `upright()` (turn, then mirror), YuNet face detection (OpenCV DNN, CPU, model committed in `brain/joii/models/` with its MIT licence), motion by frame differencing, `FaceTracker` (`face_appeared`; `face_lost` after a 0.7 s grace; `faces` and `visual_motion` streams at 2 Hz), a meter for real fps, ms per frame and the process's CPU. The detector is pluggable; `onnx_providers()`/`onnx_session()` prepare ONNX Runtime with DirectML then CPU for 4c, with no dependency added.
+- Attention reflexes (`attention.py`, pure engine + runner): eyes follow the largest face (exponential smoothing 0.2 s, sent only on a 0.04 change, at most 10/s); back to centre 1 s after `face_lost`; glance at motion when nobody is visible; greeting after 30 s alone (cooldown 120 s); startle on `loud_sound`; attentive (curious) on `voice_start` with a face visible; sleepy when dark and quiet for 60 s.
+- Hearing (`body/audio.py`): PC mic in 30 ms frames at 16 kHz (48 kHz fallback), dBFS level, ambient level (fast down 2 s, slow up 30 s), WebRTC VAD with hysteresis (`voice_start`, `voice_end`), `loud_sound` on the rising edge 25 dB above ambient, `sound_level` stream at 5 Hz. `--mic` / `MIC_DEVICE` (index, part of a name, or off). Nothing is recorded.
+- Hub: `/senses.json` (vision and hearing status). Dev panel: face boxes, motion region and vision fps/CPU over the preview; audio meter with ambient tick and voice light (new `face/js/senses.js`).
+- Console: `vision`, `hearing`, `mics`, `snapshot` (to `logs/snapshots/`, gitignored); `reflexes on|off` also covers the attention reactions.
+- Spec v0.6 (local): milestone 4 split into 4a/4b/4c; all of the above recorded. README and `.env.example` updated.
+- Tests: 256 Python pass (1 skipped until real traces exist), 5 JS pass. New: `test_vision.py` (rotation and mirroring for every angle, decoding, motion, grace logic, streams, meter, a runner end to end), `test_attention.py`, `test_audio.py` (ambient, loud, VAD event logic on synthetic audio).
+- Checked live: a fake DroidCam sent a face picture in the front sensor's orientation (sideways, unmirrored); the hub turned and mirrored it, YuNet found the face, `face_appeared` printed, the eyes followed it, and headless Edge showed the box on the face in the upright, mirrored preview. The real PC microphone opened at 16 kHz.
+
+**Measured** (fake 640x480 stream at 25 fps, this PC): vision 19.8 to 20 fps at the 20 fps target, about 15 ms of work per frame (YuNet about 13 ms on one core at 240x320), the whole brain process (camera proxy, vision, mic, hub) 22 to 36% of one core.
+
+**Commits**
+- The commit that adds this entry ("Milestone 4a: eyes (YuNet faces, motion, eyes follow) and raw hearing").
+
+**Decisions**
+- YuNet instead of MediaPipe (the user's pick this session; MediaPipe on Python 3.14 only works through its Tasks API with a separate model download). The earlier downloaded `data/models/blaze_face_short_range.tflite` (gitignored) is unused.
+- WebRTC VAD (`webrtcvad-wheels`, prebuilt for Python 3.14): no model, no torch, well under 1 ms a frame. Silero is better but needs onnxruntime or torch.
+- `visual_motion`, not `motion`: that name is taken by the accelerometer stream.
+- Detection at a longer side of 320 px on one thread: upscaling the 240x320 portrait frame to 320 wide cost 25 ms; fitting it costs 13 ms. One thread uses the least CPU per frame.
+- `loud_sound` fires on the rising edge only and needs -25 dBFS: in the first version ordinary talking near the mic counted as loud, and a noise that started and stayed fired every 2 s.
+- The dark reflex alone now makes joii drowsy (sleepy 0.5); darkness plus 60 s of silence makes it fully sleepy (`sleepy` event).
+- Vision gives attention every frame by callback (eyes need 20 Hz), while the bus `faces` stream stays at 2 Hz as asked.
+
+**Open issues / next**
+- Test on the phone: DroidCam on the front camera; check rotation and mirroring (README, "Camera facing"); check the eyes follow you; the greeting, glance, startle (clap), attentive (talk while in view) and sleepy (dark room, quiet a minute).
+- The front-camera rotation table assumes Android's usual 270 sensor orientation and that DroidCam doesn't mirror its stream; if the preview is wrong, CAMERA_ROTATE fixes it and the table gets corrected.
+- Hearing thresholds (loud, voice) are first guesses; tune on the real mic.
+- Pending: the calibration traces.
+- Next: milestone 4b (face recognition) when the user approves.
+
+---
+
 ## 2026-12-02 (session 6): Real-phone fixes: shake as oscillation, traces, camera rotation, repeated taps
 
 **Done**

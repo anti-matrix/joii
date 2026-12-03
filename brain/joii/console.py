@@ -51,8 +51,12 @@ Console:
   phone                       find the phone again, probe DroidCam/SensorServer, show bridge and camera
   sensors                     one-line live summary: motion, lux, heading, orientation
   calibrate [seconds]         record the phone lying still as the stillness baseline (default 3 s)
-  reflexes on|off             turn reflex face reactions on or off (events are still printed)
-  camera                      camera stream status (connected, resolution, fps, rotation)
+  reflexes on|off             turn reflex reactions on or off: faces, eyes following (events still print)
+  camera                      camera stream status (connected, resolution, fps, rotation, mirroring)
+  vision                      vision fps, time per frame, CPU use, faces and motion
+  hearing                     sound level, ambient level, voice activity, microphone
+  mics                        list the microphones (pick one with MIC_DEVICE or --mic)
+  snapshot                    save the current camera frame (upright) to logs/snapshots/
   record <label> [seconds]    record raw motion and light to logs/traces/ (default 4 s, after a
                               3 s countdown with the phone still), e.g. record pickup
   replay <file|label|all>     run a recorded trace through the reflexes and list the events
@@ -67,7 +71,8 @@ COMMAND_CAPS = {
 }
 
 CONSOLE_COMMANDS = ("face", "blink", "look", "say", "vibrate", "sleep", "wake", "send",
-                    "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "record", "replay", "help", "quit")
+                    "clients", "phone", "sensors", "calibrate", "reflexes", "camera", "vision", "hearing",
+                    "mics", "snapshot", "record", "replay", "help", "quit")
 # Labels suggested after `record` (any label works).
 TRACE_LABELS = ("still", "pickup", "putdown", "carry", "shake", "gentle_shake", "tap_table", "drop_on_bed")
 # Protocol command names offered after `send` (move and arm are reserved for the ESP32 body).
@@ -88,7 +93,8 @@ class Send:
 
 @dataclass(frozen=True)
 class Local:
-    """A console-only action: help, clients, phone, sensors, calibrate, reflexes, camera or quit."""
+    """A console-only action: help, clients, phone, sensors, calibrate, reflexes, camera, vision,
+    hearing, mics, snapshot, record, replay or quit."""
     action: str
     arg: Any = None  # calibrate: seconds; reflexes: True/False; record: (label, seconds); replay: target
 
@@ -158,7 +164,7 @@ def parse_command(line: str) -> Send | Local | None:
 
     if cmd in ("help", "?", "h"):
         return Local("help")
-    if cmd in ("clients", "phone", "sensors", "camera"):
+    if cmd in ("clients", "phone", "sensors", "camera", "vision", "hearing", "mics", "snapshot"):
         _no_args(cmd, args)
         return Local(cmd)
     if cmd == "calibrate":
@@ -302,8 +308,9 @@ class CommandCompleter(Completer):
 
 class Console:
     """`app` provides the console-only commands: async phone() and calibrate(seconds) -> str,
-    sensors() -> str, set_reflexes(on) -> str, camera_status() -> str, async record(label, seconds)
-    -> str and replay(target) -> str (joii.app.Brain)."""
+    sensors() -> str, set_reflexes(on) -> str, camera_status() -> str, vision_status(), hearing_status(),
+    mics() and snapshot() -> str, async record(label, seconds) -> str and replay(target) -> str
+    (joii.app.Brain)."""
 
     def __init__(self, hub: Hub, *, app: Any = None,
                  write: Callable[[str], None] | None = None, show_streams: bool = False,
@@ -369,6 +376,14 @@ class Console:
                 self.print(self.app.set_reflexes(action.arg))
             elif action.action == "camera":
                 self.print(self.app.camera_status())
+            elif action.action == "vision":
+                self.print(self.app.vision_status())
+            elif action.action == "hearing":
+                self.print(self.app.hearing_status())
+            elif action.action == "mics":
+                self.print(self.app.mics())
+            elif action.action == "snapshot":
+                self.print(self.app.snapshot())
             elif action.action == "record":
                 self.print(await self.app.record(*action.arg))
             elif action.action == "replay":

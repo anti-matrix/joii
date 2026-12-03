@@ -118,3 +118,10 @@ def test_record_and_replay_commands():
     for bad in ("record", "record pick up 4", "record ../x", "record shake 0", "record shake 61", "replay"):
         with pytest.raises(ParseError):
             parse_command(bad)
+
+
+def test_senses_console_commands():
+    for cmd in ("vision", "hearing", "mics", "snapshot"):
+        assert parse_command(cmd) == Local(cmd)
+        with pytest.raises(ParseError):
+            parse_command(f"{cmd} now")

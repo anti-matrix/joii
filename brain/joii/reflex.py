@@ -11,6 +11,8 @@ Derived events:
 - shaken      oscillation: several direction reversals of the gravity-free acceleration
               (high-passed) within a short window, each swing above an amplitude threshold;
               not within a second after picked_up or freefall, so the pickup itself can't count
+- gentle_shake a playful nudge: the same oscillation, faster and softer (every swing below the
+              shaken amplitude); provisional thresholds until the recorded traces tune them
 - freefall    total acceleration near zero for more than about 80 ms
 - put_down    still again after being moved (picked up, shaken or dropped)
 - dark/bright lux crossing thresholds with hysteresis and a few seconds of persistence
@@ -64,6 +66,13 @@ class ReflexConfig:
     shake_window: float = 0.8  # ... within this long = shaken
     shake_after_pickup: float = 1.0  # no shake this long after picked_up (the pickup motion itself)
     shake_after_freefall: float = 1.0  # nor after a freefall (the landing bounces)
+    # gentle shake: a softer, quicker oscillation (provisional, to be tuned on recorded traces).
+    # 5 reversals within 1 s is at least 2.5 Hz: walking (about 1.8 Hz) makes 4 at most.
+    gentle_amp: float = 1.5  # each swing must pass +-this (m/s^2) ...
+    gentle_amp_noise: float = 8.0  # ... or this many times the calibrated noise
+    gentle_reversals: int = 5
+    gentle_window: float = 1.0
+    gentle_after_shaken: float = 1.5  # a real shake's tail isn't a gentle one
     # freefall
     freefall_accel: float = 2.5
     freefall_time: float = 0.08
@@ -76,7 +85,7 @@ class ReflexConfig:
     orientation_axis: float = 0.8  # fraction of gravity along an axis to call it that way
     # cooldowns per derived event
     cooldowns: dict[str, float] = field(default_factory=lambda: {
-        "picked_up": 3.0, "shaken": 3.0, "freefall": 2.0, "put_down": 2.0,
+        "picked_up": 3.0, "shaken": 3.0, "gentle_shake": 3.0, "freefall": 2.0, "put_down": 2.0,
         "dark": 10.0, "bright": 10.0,
     })
 
@@ -90,6 +99,43 @@ class ReflexConfig:
     @property
     def shake_amp_now(self) -> float:
         return max(self.shake_amp, self.shake_amp_noise * self.accel_noise)
+
+    @property
+    def gentle_amp_now(self) -> float:
+        return max(self.gentle_amp, self.gentle_amp_noise * self.accel_noise)
+
+
+class SwingCounter:
+    """Counts reversals of a high-passed signal: a swing from beyond +amp to beyond -amp (or back)
+    on one axis. Keeps the recent ones as (t, axis, peak of the swing that just ended)."""
+
+    def __init__(self) -> None:
+        self.side = [0, 0, 0]
+        self.peak = [0.0, 0.0, 0.0]
+        self.reversals: deque[tuple[float, int, float]] = deque()
+
+    def reset_sides(self) -> None:
+        self.side = [0, 0, 0]
+
+    def update(self, t: float, hp: tuple[float, float, float], amp: float, window: float,
+               counting: bool) -> None:
+        for i, v in enumerate(hp):
+            side = 1 if v > amp else -1 if v < -amp else 0
+            if side and side != self.side[i]:
+                if self.side[i] and counting:
+                    self.reversals.append((t, i, self.peak[i]))
+                self.side[i] = side
+                self.peak[i] = 0.0
+            if self.side[i]:
+                self.peak[i] = max(self.peak[i], abs(v))
+        while self.reversals and t - self.reversals[0][0] > window:
+            self.reversals.popleft()
+
+    def best_axis(self) -> tuple[int, list[tuple[float, int, float]]]:
+        """The axis with the most reversals, and those reversals."""
+        per_axis = [[r for r in self.reversals if r[1] == i] for i in range(3)]
+        axis = max(range(3), key=lambda i: len(per_axis[i]))
+        return axis, per_axis[axis]
 
 
 @dataclass(frozen=True)
@@ -115,9 +161,8 @@ class ReflexEngine:
         # axis, and the recent reversals as (t, axis, peak of the swing that just ended)
         self.gravity_est: list[float] | None = None
         self.last_t: float | None = None
-        self.swing_side = [0, 0, 0]
-        self.swing_peak = [0.0, 0.0, 0.0]
-        self.reversals: deque[tuple[float, int, float]] = deque()
+        self.swings = SwingCounter()  # at the shaken amplitude
+        self.gentle = SwingCounter()  # at the gentle amplitude
         self.shake_quiet_until = 0.0
         self.last_fired: dict[str, float] = {}
         self.light: str | None = None  # dark | bright
@@ -170,7 +215,8 @@ class ReflexEngine:
         self.last_t = t
         if self.gravity_est is None or dt is None or not 0 < dt < 0.5:  # first sample or a gap
             self.gravity_est = list(a)
-            self.swing_side = [0, 0, 0]
+            self.swings.reset_sides()
+            self.gentle.reset_sides()
             return (0.0, 0.0, 0.0)
         k = 1 - math.exp(-dt / self.config.shake_hp_tau)
         for i in range(3):
@@ -178,23 +224,16 @@ class ReflexEngine:
         return tuple(a[i] - self.gravity_est[i] for i in range(3))  # type: ignore[return-value]
 
     def _count_reversals(self, t: float, hp: tuple[float, float, float]) -> None:
-        amp = self.config.shake_amp_now
-        for i, v in enumerate(hp):
-            side = 1 if v > amp else -1 if v < -amp else 0
-            if side and side != self.swing_side[i]:
-                if self.swing_side[i] and t >= self.shake_quiet_until:
-                    self.reversals.append((t, i, self.swing_peak[i]))
-                self.swing_side[i] = side
-                self.swing_peak[i] = 0.0
-            if self.swing_side[i]:
-                self.swing_peak[i] = max(self.swing_peak[i], abs(v))
-        while self.reversals and t - self.reversals[0][0] > self.config.shake_window:
-            self.reversals.popleft()
+        c = self.config
+        counting = t >= self.shake_quiet_until
+        self.swings.update(t, hp, c.shake_amp_now, c.shake_window, counting)
+        self.gentle.update(t, hp, c.gentle_amp_now, c.gentle_window, counting)
 
     def _quiet_shake(self, until: float) -> None:
         """No shake until then, and forget the swings so far (they belong to a pickup or a fall)."""
         self.shake_quiet_until = max(self.shake_quiet_until, until)
-        self.reversals.clear()
+        self.swings.reversals.clear()
+        self.gentle.reversals.clear()
 
     # ---- motion -----------------------------------------------------------------
 
@@ -232,16 +271,29 @@ class ReflexEngine:
 
         # shaken: enough reversals on one axis within the window (see ReflexConfig)
         self._count_reversals(t, self._high_pass(t, (ax, ay, az)))
-        if self.reversals and t >= self.shake_quiet_until:
-            per_axis = [[r for r in self.reversals if r[1] == i] for i in range(3)]
-            axis = max(range(3), key=lambda i: len(per_axis[i]))
-            if len(per_axis[axis]) >= c.shake_reversals:
+        if self.swings.reversals and t >= self.shake_quiet_until:
+            axis, revs = self.swings.best_axis()
+            if len(revs) >= c.shake_reversals:
                 gyro_peak = max((s[2] for s in self._window(t, c.shake_window)), default=0.0)
                 fired = self._fire("shaken", t, {
-                    "reversals": len(per_axis[axis]), "axis": "xyz"[axis],
-                    "peak": round(max(r[2] for r in per_axis[axis]), 2), "gyro": round(gyro_peak, 2)})
+                    "reversals": len(revs), "axis": "xyz"[axis],
+                    "peak": round(max(r[2] for r in revs), 2), "gyro": round(gyro_peak, 2)})
                 if fired:
                     self.motion = "moving"
+                out += fired
+
+        # gentle shake: many soft swings, none of them as strong as a shake
+        if self.gentle.reversals and t >= self.shake_quiet_until:
+            axis, revs = self.gentle.best_axis()
+            last_shaken = self.last_fired.get("shaken")
+            recent_shake = last_shaken is not None and t - last_shaken < c.gentle_after_shaken
+            peak = max(r[2] for r in revs)
+            if len(revs) >= c.gentle_reversals and peak < c.shake_amp_now and not recent_shake:
+                fired = self._fire("gentle_shake", t, {
+                    "reversals": len(revs), "axis": "xyz"[axis], "peak": round(peak, 2)})
+                if fired:
+                    self.motion = "moving"
+                    self.gentle.reversals.clear()
                 out += fired
 
         # picked up: a clear change after resting, on consecutive samples (not while falling)
@@ -325,9 +377,12 @@ REACTIONS: dict[str, tuple[list[tuple[str, dict]], tuple[int, list[tuple[str, di
     "picked_up": ([("face", {"blend": {"surprised": 1.0}, "transition": 150})],
                   (1500, [("face", {"blend": {"curious": 0.6}, "transition": 600})])),
     "shaken": ([("face", {"blend": {"scared": 1.0}, "transition": 150})], None),
+    "gentle_shake": ([("face", {"blend": {"happy": 0.6, "curious": 0.4}, "transition": 250})],
+                     (2000, [("face", {"blend": {"neutral": 1.0}, "transition": 800})])),
     "freefall": ([("face", {"blend": {"scared": 1.0}, "transition": 100})], None),
     "put_down": ([("face", {"blend": {"neutral": 1.0}, "transition": 700})], None),
-    "dark": ([("face", {"blend": {"sleepy": 1.0}, "transition": 1500})], None),
+    # drowsy only: darkness and a long silence together make joii fully sleepy (attention.py)
+    "dark": ([("face", {"blend": {"sleepy": 0.5}, "transition": 1500})], None),
     "bright": ([("wake", {}), ("face", {"blend": {"curious": 1.0}, "transition": 600})],
                (3000, [("face", {"blend": {"neutral": 1.0}, "transition": 1000})])),
 }

@@ -92,8 +92,9 @@ def fake_network(monkeypatch):
     state = {"answers": {}, "tether": Discovery(problem="no USB tether adapter either"), "probed": [],
              "tether_looked_up": False}
 
-    async def fake_probe_host(host, over_tether=False):
+    async def fake_probe_host(host, over_tether=False, camera_port=4747, sensor_port=8080):
         state["probed"].append((host, over_tether))
+        state["ports"] = (camera_port, sensor_port)
         return state["answers"].get(host, SILENT)
 
     def fake_find_tether():
@@ -246,3 +247,22 @@ def test_format_status_tether_fallback():
     assert "USB tether gateway, fallback" in text
     assert "Ethernet 2 (Remote NDIS based Internet Sharing Device, PC 10.27.135.201)" in text
     assert "check the cable" in text
+
+
+def test_configured_ports_are_probed(fake_network):
+    fake_network["answers"]["192.168.0.4"] = SILENT
+    run(check_phone("192.168.0.4", camera_port=4748, sensor_port=8081))
+    assert fake_network["ports"] == (4748, 8081)
+
+
+def test_probe_hints_name_the_configured_port():
+    async def closed():
+        import socket
+        with socket.socket() as s:  # a free port that nothing listens on
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        return await phone.probe_droidcam("127.0.0.1", port, 5), await phone.probe_sensorserver("127.0.0.1", port, 5), port
+
+    cam, sensors, port = run(closed())
+    assert cam.state == "closed" and f"listens on {port}" in cam.hint and "CAMERA_PORT" in cam.hint
+    assert sensors.state == "closed" and f"port {port}" in sensors.hint and "SENSOR_PORT" in sensors.hint
